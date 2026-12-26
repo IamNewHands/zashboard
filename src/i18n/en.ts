@@ -548,6 +548,7 @@ const en = {
   cfgRuleSetSavedBulk: 'saved {count} rule set(s)',
   cfgRuleSetInterval: 'refresh interval (seconds)',
   cfgRuleSetIntervalShort: 'sec',
+  cfgRuleSetOrderTip: 'Rule sets are matched top to bottom in the numbered order (the higher, the earlier it matches); reorder with ↑ ↓ then press Save. Custom rules always stay first and are not part of this order.',
   cfgRuleSets: 'Rule sets (rule-providers)',
   cfgRuleSetTip: 'Edit URL / policy or delete; a new RULE-SET rule is placed right after the custom rules, ahead of other rule sets.',
   cfgRuleSetName: 'name, e.g. Ads',

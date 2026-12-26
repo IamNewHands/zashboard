@@ -32,6 +32,8 @@ export interface AdminRuleSet {
   path: string
   interval: string
   policy: string
+  order?: number
+  index?: number
 }
 
 export interface AdminPolicyGroup {
@@ -192,7 +194,7 @@ export const saveAdminRuleSet = (item: AdminRuleSet, reload: boolean) =>
     reload?: AdminReloadResult
   }>('/api/rulesets', 'PUT', { ...item, Action: 'save', Reload: reload })
 
-export const saveAdminRuleSets = (items: AdminRuleSet[], reload: boolean) =>
+export const saveAdminRuleSets = (items: AdminRuleSet[], order: string[], reload: boolean) =>
   adminSend<{
     ok: boolean
     changed: boolean
@@ -200,7 +202,7 @@ export const saveAdminRuleSets = (items: AdminRuleSet[], reload: boolean) =>
     validate?: string
     items: AdminRuleSet[]
     reload?: AdminReloadResult
-  }>('/api/rulesets', 'PUT', { Items: items, Action: 'save', Reload: reload })
+  }>('/api/rulesets', 'PUT', { Items: items, Order: order, Action: 'save', Reload: reload })
 
 export const deleteAdminRuleSet = (name: string) =>
   adminSend<{ ok: boolean; changed: boolean; items: AdminRuleSet[] }>('/api/rulesets', 'PUT', {

@@ -52,15 +52,31 @@
             <span class="text-xs opacity-50">{{ t('cfgRuleSetTip') }}</span>
             <button
               class="btn btn-sm btn-primary ml-auto"
-              :disabled="!!savingRuleSet || busy || !dirtyRuleSets.length"
+              :disabled="!!savingRuleSet || busy || !dirtyCount"
               @click="saveAllRuleSets"
             >
-              {{ t('cfgSave') }}<template v-if="dirtyRuleSets.length">
-                ({{ dirtyRuleSets.length }})</template
-              >
+              {{ t('cfgSave') }}<template v-if="dirtyCount"> ({{ dirtyCount }})</template>
             </button>
           </div>
-          <div v-for="rs in ruleSets" :key="rs.name" class="flex flex-wrap items-center gap-2">
+          <div class="text-xs opacity-60">{{ t('cfgRuleSetOrderTip') }}</div>
+          <div v-for="(rs, i) in ruleSets" :key="rs.name" class="flex flex-wrap items-center gap-2">
+            <span class="w-6 text-right text-xs opacity-50">{{ rs.order ? i + 1 : '-' }}</span>
+            <button
+              class="btn btn-xs btn-ghost px-1"
+              :disabled="!!savingRuleSet || busy || !canMoveRuleSet(i, -1)"
+              title="↑"
+              @click="moveRuleSet(i, -1)"
+            >
+              ↑
+            </button>
+            <button
+              class="btn btn-xs btn-ghost px-1"
+              :disabled="!!savingRuleSet || busy || !canMoveRuleSet(i, 1)"
+              title="↓"
+              @click="moveRuleSet(i, 1)"
+            >
+              ↓
+            </button>
             <span class="badge badge-sm">{{ rs.name }}</span>
             <span class="w-28 truncate text-xs opacity-60" :title="rs.name">
               {{ rs.behavior }}/{{ rs.format }}
@@ -481,15 +497,38 @@ type CustomRuleRow = { type: string; payload: string; policy: string }
 const customRows = ref<CustomRuleRow[]>([])
 const ruleSets = ref<AdminRuleSet[]>([])
 const ruleSetBase = ref<Record<string, string>>({})
+const ruleSetOrderBase = ref<string[]>([])
 const savingRuleSet = ref('')
 const markRuleSetBase = () => {
   const m: Record<string, string> = {}
   for (const rs of ruleSets.value) m[rs.name] = JSON.stringify(rs)
   ruleSetBase.value = m
+  ruleSetOrderBase.value = ruleSets.value.filter((rs) => rs.order).map((rs) => rs.name)
 }
 const dirtyRuleSets = computed(() =>
   ruleSets.value.filter((rs) => JSON.stringify(rs) !== ruleSetBase.value[rs.name]),
 )
+const ruleSetOrderDirty = computed(() => {
+  const cur = ruleSets.value.filter((rs) => rs.order).map((rs) => rs.name)
+  return cur.length !== ruleSetOrderBase.value.length || cur.some((n, i) => n !== ruleSetOrderBase.value[i])
+})
+const dirtyCount = computed(() =>
+  Math.max(dirtyRuleSets.value.length, ruleSetOrderDirty.value ? 1 : 0),
+)
+const canMoveRuleSet = (i: number, delta: number) => {
+  const j = i + delta
+  if (j < 0 || j >= ruleSets.value.length) return false
+  return Boolean(ruleSets.value[i].order && ruleSets.value[j].order)
+}
+const moveRuleSet = (i: number, delta: number) => {
+  if (!canMoveRuleSet(i, delta)) return
+  const j = i + delta
+  const arr = ruleSets.value.slice()
+  const tmp = arr[i]
+  arr[i] = arr[j]
+  arr[j] = tmp
+  ruleSets.value = arr
+}
 const newRuleSet = ref({
   name: '',
   behavior: 'domain',
@@ -710,11 +749,12 @@ const runRuleTest = async () => {
 
 const saveAllRuleSets = async () => {
   const items = dirtyRuleSets.value.slice()
-  if (!items.length) return
-  savingRuleSet.value = items[0].name
+  const order = ruleSets.value.filter((rs) => rs.order).map((rs) => rs.name)
+  if (!items.length && !ruleSetOrderDirty.value) return
+  savingRuleSet.value = items[0]?.name || 'order'
   error.value = ''
   try {
-    const res = await saveAdminRuleSets(items, true)
+    const res = await saveAdminRuleSets(items, ruleSetOrderDirty.value ? order : [], true)
     ruleSets.value = res.items
     markRuleSetBase()
     const status = res.reload ? res.reload.status || 0 : 0

@@ -534,6 +534,7 @@ const zhTW: LANG_MESSAGE = {
   cfgRuleSetSavedBulk: '已儲存 {count} 個規則集',
   cfgRuleSetInterval: '重新整理間隔（秒）',
   cfgRuleSetIntervalShort: '秒',
+  cfgRuleSetOrderTip: '規則集依左側編號由上到下依序比對（越靠上越先命中）；用 ↑ ↓ 調整順序，再點右上「儲存」生效。自訂規則固定在最前面，不參與這個順序。',
   cfgRuleSets: '規則集（rule-providers）',
   cfgRuleSetTip: '可改 URL / 策略組或刪除；新增的 RULE-SET 規則會插在自訂規則之後，優先於其他規則集。',
   cfgRuleSetName: '名稱，例如 Ads',

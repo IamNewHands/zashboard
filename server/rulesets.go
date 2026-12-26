@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -21,6 +22,8 @@ type ruleSetItem struct {
 	Path     string `json:"path"`
 	Interval string `json:"interval"`
 	Policy   string `json:"policy"`
+	Order    int    `json:"order"`
+	Index    int    `json:"index"`
 }
 
 type providerBlock struct {
@@ -94,6 +97,22 @@ func ruleSetPolicyOf(lines []string, name string) string {
 	return ""
 }
 
+// ruleSetRulePositions returns the line indexes of every RULE-SET rule in rules:.
+func ruleSetRulePositions(lines []string) []int {
+	start, end := findSection(lines, "rules")
+	out := []int{}
+	if start < 0 {
+		return out
+	}
+	for i := start + 1; i < end; i++ {
+		t := strings.TrimPrefix(strings.TrimSpace(lines[i]), "- ")
+		if strings.HasPrefix(t, "RULE-SET,") {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
 func (s *Server) ruleSetList() []ruleSetItem {
 	out := []ruleSetItem{}
 	cfg, err := s.readConfigText()
@@ -101,8 +120,20 @@ func (s *Server) ruleSetList() []ruleSetItem {
 		return out
 	}
 	lines := configLines(cfg)
+	orderOf := map[string]int{}
+	indexOf := map[string]int{}
+	for k, i := range ruleSetRulePositions(lines) {
+		t := strings.TrimPrefix(strings.TrimSpace(lines[i]), "- ")
+		parts := strings.Split(t, ",")
+		if len(parts) < 3 {
+			continue
+		}
+		nm := strings.TrimSpace(parts[1])
+		orderOf[nm] = k + 1
+		indexOf[nm] = i + 1
+	}
 	for _, b := range providerBlocksFromLines(lines) {
-		item := ruleSetItem{Name: b.Name, Policy: ruleSetPolicyOf(lines, b.Name)}
+		item := ruleSetItem{Name: b.Name, Policy: ruleSetPolicyOf(lines, b.Name), Order: orderOf[b.Name], Index: indexOf[b.Name]}
 		for _, f := range b.Fields {
 			switch f.Key {
 			case "behavior":
@@ -121,7 +152,65 @@ func (s *Server) ruleSetList() []ruleSetItem {
 		}
 		out = append(out, item)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		oi, oj := out[i].Order, out[j].Order
+		if oi == 0 {
+			oi = 1 << 30
+		}
+		if oj == 0 {
+			oj = 1 << 30
+		}
+		if oi != oj {
+			return oi < oj
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
+}
+
+// applyRuleSetOrder rewrites the RULE-SET rules so they follow the given name order.
+func applyRuleSetOrder(cfg string, order []string) (string, error) {
+	lines := configLines(cfg)
+	pos := ruleSetRulePositions(lines)
+	if len(pos) == 0 {
+		return cfg, nil
+	}
+	byName := map[string]string{}
+	names := []string{}
+	for _, i := range pos {
+		t := strings.TrimPrefix(strings.TrimSpace(lines[i]), "- ")
+		parts := strings.Split(t, ",")
+		if len(parts) < 2 {
+			continue
+		}
+		nm := strings.TrimSpace(parts[1])
+		if _, seen := byName[nm]; seen {
+			continue
+		}
+		byName[nm] = lines[i]
+		names = append(names, nm)
+	}
+	seen := map[string]bool{}
+	seq := make([]string, 0, len(names))
+	for _, n := range order {
+		if _, ok := byName[n]; ok && !seen[n] {
+			seq = append(seq, n)
+			seen[n] = true
+		}
+	}
+	for _, n := range names {
+		if !seen[n] {
+			seq = append(seq, n)
+			seen[n] = true
+		}
+	}
+	if len(seq) != len(pos) {
+		return cfg, nil
+	}
+	for k, i := range pos {
+		lines[i] = byName[seq[k]]
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 func (s *Server) handleRuleSetsGet(w http.ResponseWriter, r *http.Request) {
@@ -321,6 +410,7 @@ func (s *Server) handleRuleSetsPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ruleSetItem
 		Items  []ruleSetItem
+		Order  []string
 		Action string
 		Reload bool
 	}
@@ -349,7 +439,7 @@ func (s *Server) handleRuleSetsPut(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 404, err.Error())
 			return
 		}
-	} else if len(req.Items) > 0 {
+	} else if len(req.Items) > 0 || len(req.Order) > 0 {
 		items := make([]ruleSetItem, 0, len(req.Items))
 		for _, raw := range req.Items {
 			item, verr := normalizeRuleSetItem(raw)
@@ -382,6 +472,13 @@ func (s *Server) handleRuleSetsPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next, err = applyRuleSetSave(cfg, item)
+		if err != nil {
+			s.fail(w, 500, err.Error())
+			return
+		}
+	}
+	if action != "delete" && len(req.Order) > 0 {
+		next, err = applyRuleSetOrder(next, req.Order)
 		if err != nil {
 			s.fail(w, 500, err.Error())
 			return

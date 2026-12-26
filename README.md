@@ -54,7 +54,7 @@ external-ui: ui
 ### 新增前端页面 `#/config`
 
 - `src/views/ConfigPage.vue`：四个标签页
-  - **规则**：规则命中测试；自定义规则列表（每行 = 类型下拉 + 域名/网址输入 + 策略组下拉 + 删除）。类型含 DOMAIN-SUFFIX、DOMAIN、DOMAIN-KEYWORD、DOMAIN-REGEX、IP-CIDR、IP-CIDR6、GEOIP、GEOSITE；粘贴完整 URL 会自动去掉协议、端口和路径。保存时校验 → 备份 → 原子写 → 热加载。
+  - **规则**：规则命中测试（经 mixed-port 实测，读回内核真正命中的规则与策略链，规则集/.mrs 也生效）；自定义规则列表（每行 = 类型下拉 + 域名/网址输入 + 策略组下拉 + 删除）。类型含 DOMAIN-SUFFIX、DOMAIN、DOMAIN-KEYWORD、DOMAIN-REGEX、IP-CIDR、IP-CIDR6、GEOIP、GEOSITE；粘贴完整 URL 会自动去掉协议、端口和路径。保存时校验 → 备份 → 原子写 → 热加载。
   - **配置文件**：默认「表单」模式，把 config.yaml 常用段（基础、TUN、DNS、NTP、Profile、Sniffer、Experimental）做成可视化控件，固定选项为下拉框、布尔为开关、列表每行一项；只写改动的键，保留其余内容与注释；也可切到「原始 YAML」直接编辑。两种模式都支持校验、热加载、保存并热加载、保存并重启。
   - **备份**：列出配置备份、旧版程序、旧版界面、原版界面、规则文件备份；支持回滚（仅配置备份）、单条删除、勾选批量删除；时间按上海时区显示。
   - **订阅**：拉取订阅 URL，校验并预览后再覆盖写入。

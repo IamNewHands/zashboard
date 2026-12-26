@@ -360,6 +360,8 @@ type TestResult = {
   type?: string
   payload?: string
   proxy?: string
+  probe?: boolean
+  chain?: string[]
 }
 
 const { t } = useI18n()
@@ -448,8 +450,17 @@ const testText = computed(() => {
   const r = testResult.value
   if (!r) return ''
   if (!r.matched) return t('cfgNoMatch', { total: r.total })
-  const rule = (r.type || '') + ',' + (r.payload || '')
-  return t('cfgMatched', { index: r.index || 0, rule, policy: r.proxy || '' })
+  const rule = r.payload ? (r.type || '') + ',' + r.payload : r.type || ''
+  const lines = [
+    r.index
+      ? t('cfgMatched', { index: r.index, rule, policy: r.proxy || '' })
+      : t('cfgMatchedPlain', { rule, policy: r.proxy || '' }),
+  ]
+  if (r.chain && r.chain.length > 1) {
+    lines.push(t('cfgChainLine', { chain: r.chain.slice().reverse().join(' → ') }))
+  }
+  if (r.probe === false) lines.push(t('cfgProbeFallback'))
+  return lines.join(NL)
 })
 
 const loadConfig = async () => {

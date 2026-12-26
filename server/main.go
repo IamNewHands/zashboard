@@ -30,9 +30,9 @@ type customRule struct {
 }
 
 type policyGroup struct {
-    Name   string `json:"name"`
-    Type   string `json:"type"`
-    Hidden bool   `json:"hidden"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Hidden bool   `json:"hidden"`
 }
 
 type ruleMatch struct {
@@ -958,13 +958,33 @@ func (s *Server) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 502, "read rules failed: "+err.Error())
 		return
 	}
-	m, matched := s.matchRule(domain, rules)
-	resp := map[string]any{"domain": domain, "matched": matched, "total": len(rules)}
-	if matched {
+	resp := map[string]any{"domain": domain, "matched": false, "total": len(rules), "probe": false}
+	// Preferred path: ask the core which rule it really applies to this host
+	// (this honours rule-sets, .mrs providers, GEOIP and IP rules).
+	if p, ok := s.probeRuleMatch(domain); ok {
+		proxy := ""
+		if len(p.Chains) > 0 {
+			proxy = p.Chains[len(p.Chains)-1]
+		}
+		resp["matched"] = true
+		resp["probe"] = true
+		resp["type"] = p.Type
+		resp["payload"] = p.Payload
+		resp["proxy"] = proxy
+		resp["chain"] = p.Chains
+		resp["index"] = ruleIndex(rules, p.Type, p.Payload, proxy)
+		s.writeJSON(w, 200, resp)
+		return
+	}
+	// Fallback when no live connection could be observed: static scan of the
+	// hand-written domain rules only (rule-sets cannot be evaluated offline).
+	if m, matched := s.matchRule(domain, rules); matched {
+		resp["matched"] = true
 		resp["index"] = m.Index
 		resp["type"] = m.Rule.Type
 		resp["payload"] = m.Rule.Payload
 		resp["proxy"] = m.Rule.Proxy
+		resp["chain"] = []string{m.Rule.Proxy}
 	}
 	s.writeJSON(w, 200, resp)
 }
@@ -1161,5 +1181,3 @@ func (s *Server) commitConfig(content string) (string, string, error) {
 	}
 	return backup, out, nil
 }
-
-

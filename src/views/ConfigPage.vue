@@ -50,6 +50,15 @@
             <span class="text-sm font-medium">{{ t('cfgRuleSets') }}</span>
             <span class="text-xs opacity-60">{{ ruleSets.length }}</span>
             <span class="text-xs opacity-50">{{ t('cfgRuleSetTip') }}</span>
+            <button
+              class="btn btn-sm btn-primary ml-auto"
+              :disabled="!!savingRuleSet || busy || !dirtyRuleSets.length"
+              @click="saveAllRuleSets"
+            >
+              {{ t('cfgSave') }}<template v-if="dirtyRuleSets.length">
+                ({{ dirtyRuleSets.length }})</template
+              >
+            </button>
           </div>
           <div v-for="rs in ruleSets" :key="rs.name" class="flex flex-wrap items-center gap-2">
             <span class="badge badge-sm">{{ rs.name }}</span>
@@ -62,7 +71,14 @@
               placeholder="https://... .mrs / .yaml"
               spellcheck="false"
             />
+            <input
+              v-model="rs.interval"
+              class="input input-xs w-20 text-right font-mono"
+              :title="t('cfgRuleSetInterval')"
+              placeholder="86400"
+            />
             <select v-model="rs.policy" class="select select-xs w-44">
+              <option v-if="!rs.policy" value="">{{ t('cfgRuleSetNoPolicy') }}</option>
               <option v-if="rs.policy && !policyNames.includes(rs.policy)" :value="rs.policy">
                 {{ rs.policy }}
               </option>
@@ -70,13 +86,6 @@
                 {{ g.name }}{{ g.hidden ? ' · ' + t('cfgHidden') : '' }}
               </option>
             </select>
-            <button
-              class="btn btn-xs btn-primary"
-              :disabled="!!savingRuleSet || busy"
-              @click="saveRuleSetRow(rs)"
-            >
-              {{ t('cfgSave') }}
-            </button>
             <button
               class="btn btn-xs btn-error"
               :disabled="!!savingRuleSet || busy"
@@ -110,7 +119,8 @@
             <input
               v-model="newRuleSet.interval"
               class="input input-xs w-20 text-right font-mono"
-              placeholder="86400"
+              :title="t('cfgRuleSetInterval')"
+              :placeholder="t('cfgRuleSetIntervalShort')"
             />
             <select v-model="newRuleSet.policy" class="select select-xs w-40">
               <option value="">{{ t('cfgChoosePolicy') }}</option>
@@ -438,6 +448,7 @@ import {
   saveAdminConfigFields,
   saveAdminCustomRules,
   saveAdminRuleSet,
+  saveAdminRuleSets,
   testAdminRule,
   validateAdminConfig,
 } from '@/api/admin'
@@ -469,7 +480,16 @@ type CustomRuleRow = { type: string; payload: string; policy: string }
 
 const customRows = ref<CustomRuleRow[]>([])
 const ruleSets = ref<AdminRuleSet[]>([])
+const ruleSetBase = ref<Record<string, string>>({})
 const savingRuleSet = ref('')
+const markRuleSetBase = () => {
+  const m: Record<string, string> = {}
+  for (const rs of ruleSets.value) m[rs.name] = JSON.stringify(rs)
+  ruleSetBase.value = m
+}
+const dirtyRuleSets = computed(() =>
+  ruleSets.value.filter((rs) => JSON.stringify(rs) !== ruleSetBase.value[rs.name]),
+)
 const newRuleSet = ref({
   name: '',
   behavior: 'domain',
@@ -659,6 +679,7 @@ const refreshAll = async () => {
     customIssues.value = []
     const rs = await getAdminRuleSets()
     ruleSets.value = rs.items
+    markRuleSetBase()
     if (rs.groups && rs.groups.length) groups.value = rs.groups
     await loadConfig()
     await loadFields()
@@ -687,14 +708,17 @@ const runRuleTest = async () => {
   }
 }
 
-const saveRuleSetRow = async (rs: AdminRuleSet) => {
-  savingRuleSet.value = rs.name
+const saveAllRuleSets = async () => {
+  const items = dirtyRuleSets.value.slice()
+  if (!items.length) return
+  savingRuleSet.value = items[0].name
   error.value = ''
   try {
-    const res = await saveAdminRuleSet(rs, true)
+    const res = await saveAdminRuleSets(items, true)
     ruleSets.value = res.items
+    markRuleSetBase()
     const status = res.reload ? res.reload.status || 0 : 0
-    statusText.value = t('cfgRuleSetSaved', { name: rs.name }) + ' · HTTP ' + status
+    statusText.value = t('cfgRuleSetSavedBulk', { count: items.length }) + ' · HTTP ' + status
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -709,6 +733,7 @@ const deleteRuleSetRow = async (rs: AdminRuleSet) => {
   try {
     const res = await deleteAdminRuleSet(rs.name)
     ruleSets.value = res.items
+    markRuleSetBase()
     statusText.value = t('cfgRuleSetDeleted', { name: rs.name })
   } catch (e) {
     error.value = (e as Error).message
@@ -735,6 +760,7 @@ const addRuleSet = async () => {
     }
     const res = await saveAdminRuleSet(item, true)
     ruleSets.value = res.items
+    markRuleSetBase()
     const status = res.reload ? res.reload.status || 0 : 0
     statusText.value = t('cfgRuleSetAdded', { name: item.name }) + ' · HTTP ' + status
     newRuleSet.value = { name: '', behavior: 'domain', format: 'mrs', url: '', interval: '86400', policy: '' }

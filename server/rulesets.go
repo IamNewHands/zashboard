@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -229,7 +230,9 @@ func applyRuleSetSave(cfg string, item ruleSetItem) (string, error) {
 		out = append(out, lines[insertAt:]...)
 		lines = out
 	}
-	lines = upsertRuleSetRuleLine(lines, item.Name, item.Policy)
+	if strings.TrimSpace(item.Policy) != "" {
+		lines = upsertRuleSetRuleLine(lines, item.Name, item.Policy)
+	}
 	return strings.Join(lines, "\n"), nil
 }
 
@@ -301,7 +304,9 @@ func normalizeRuleSetItem(req ruleSetItem) (ruleSetItem, error) {
 		if item.Interval == "" {
 			item.Interval = "86400"
 		}
-		item.Path = ""
+		if n, err := strconv.Atoi(item.Interval); err != nil || n < 1 {
+			return item, fmt.Errorf("interval must be a positive number of seconds")
+		}
 	} else {
 		if item.Path == "" {
 			return item, fmt.Errorf("path is required for a file rule set")
@@ -315,6 +320,7 @@ func normalizeRuleSetItem(req ruleSetItem) (ruleSetItem, error) {
 func (s *Server) handleRuleSetsPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ruleSetItem
+		Items  []ruleSetItem
 		Action string
 		Reload bool
 	}
@@ -343,13 +349,35 @@ func (s *Server) handleRuleSetsPut(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 404, err.Error())
 			return
 		}
+	} else if len(req.Items) > 0 {
+		items := make([]ruleSetItem, 0, len(req.Items))
+		for _, raw := range req.Items {
+			item, verr := normalizeRuleSetItem(raw)
+			if verr != nil {
+				s.fail(w, 400, verr.Error())
+				return
+			}
+			if item.Policy != "" && !s.policyExists(item.Policy) {
+				s.fail(w, 400, "unknown policy group: "+item.Policy)
+				return
+			}
+			items = append(items, item)
+		}
+		next = cfg
+		for _, item := range items {
+			next, err = applyRuleSetSave(next, item)
+			if err != nil {
+				s.fail(w, 500, err.Error())
+				return
+			}
+		}
 	} else {
 		item, verr := normalizeRuleSetItem(req.ruleSetItem)
 		if verr != nil {
 			s.fail(w, 400, verr.Error())
 			return
 		}
-		if !s.policyExists(item.Policy) {
+		if item.Policy != "" && !s.policyExists(item.Policy) {
 			s.fail(w, 400, "unknown policy group: "+item.Policy)
 			return
 		}

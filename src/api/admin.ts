@@ -192,6 +192,16 @@ export const saveAdminRuleSet = (item: AdminRuleSet, reload: boolean) =>
     reload?: AdminReloadResult
   }>('/api/rulesets', 'PUT', { ...item, Action: 'save', Reload: reload })
 
+export const saveAdminRuleSets = (items: AdminRuleSet[], reload: boolean) =>
+  adminSend<{
+    ok: boolean
+    changed: boolean
+    backup?: string
+    validate?: string
+    items: AdminRuleSet[]
+    reload?: AdminReloadResult
+  }>('/api/rulesets', 'PUT', { Items: items, Action: 'save', Reload: reload })
+
 export const deleteAdminRuleSet = (name: string) =>
   adminSend<{ ok: boolean; changed: boolean; items: AdminRuleSet[] }>('/api/rulesets', 'PUT', {
     Name: name,

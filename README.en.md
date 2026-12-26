@@ -61,6 +61,17 @@ pnpm dev
 
 Run `pnpm build` for the full dashboard or `pnpm build:no-fonts` for the smaller package. Both write to `dist/`.
 
+## Fork changes (vs Starfie1d1272/zashboard)
+
+This fork adds a self-hosted **Config** page plus a small Go backend so rules, `config.yaml` and backups can be edited directly on a router. The original pages (proxies, connections, rules, logs, settings) are untouched.
+
+- `src/views/ConfigPage.vue` — `#/config` with four tabs: **Rules** (rule match test + custom rule list: type dropdown, domain/URL input, policy group dropdown; DOMAIN-SUFFIX, DOMAIN, DOMAIN-KEYWORD, DOMAIN-REGEX, IP-CIDR, IP-CIDR6, GEOIP, GEOSITE; full URLs are stripped to hostnames), **Config** (edit config.yaml, validate, hot reload, save & hot reload, save & restart), **Backups** (config / old binary / old UI / stock UI / rule file backups, restore config backups, single or batch delete, Shanghai time), **Subscription** (fetch, validate, preview, overwrite).
+- `src/api/admin.ts` — client for the admin API on port 7789.
+- `src/router/index.ts`, `src/constant/index.ts` — `config` route and icon.
+- `src/i18n/{zh,zh-tw,en,ru}.ts` — `cfg*` strings in four languages.
+- `server/` — Go backend (standard library only): `GET /api/ping`, `GET /api/state`, `GET/PUT /api/config`, `POST /api/config/validate`, `POST /api/reload`, `GET/PUT /api/customrules`, `GET /api/backups`, `POST /api/backups/restore`, `POST /api/backups/delete` (`Paths` batch), `GET /api/rule-test?domain=`, `POST /api/profile/fetch`. Custom rules live in `config.yaml` under `# zadmin:custom-start` / `# zadmin:custom-end` as `- TYPE,PAYLOAD,POLICY`. Every write validates with `mihomo -t`, backs up, then replaces atomically; `-secret` is required and no credentials are built in. See [server/README.md](server/README.md).
+- `.gitignore` — ignores `server/bin/`.
+
 ## Origin and scope
 
 Based on [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) (archived in November 2026), this repository is now independently maintained and released for Mihomo and Mihomo Smart, keeping the original name and design. Thanks to Zephyruso and all contributors.

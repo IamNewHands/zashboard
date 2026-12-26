@@ -108,6 +108,8 @@ func main() {
 	mux.HandleFunc("POST /api/reload", s.handleReload)
 	mux.HandleFunc("GET /api/configfields", s.handleConfigFieldsGet)
 	mux.HandleFunc("PUT /api/configfields", s.handleConfigFieldsPut)
+	mux.HandleFunc("GET /api/rulesets", s.handleRuleSetsGet)
+	mux.HandleFunc("PUT /api/rulesets", s.handleRuleSetsPut)
 	mux.HandleFunc("GET /api/customrules", s.handleCustomRulesGet)
 	mux.HandleFunc("PUT /api/customrules", s.handleCustomRulesPut)
 	mux.HandleFunc("GET /api/backups", s.handleBackups)
@@ -756,6 +758,7 @@ func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 var domainLike = regexp.MustCompile("^[0-9A-Za-z._*:-]+$")
 
 var ruleAllowed = map[string]bool{
+	"AND": true, "OR": true, "NOT": true,
 	"DOMAIN": true, "DOMAIN-SUFFIX": true, "DOMAIN-KEYWORD": true, "DOMAIN-REGEX": true,
 	"DOMAIN-WILDCARD": true, "IP-CIDR": true, "IP-CIDR6": true, "IP-SUFFIX": true,
 	"IP-ASN": true, "GEOIP": true, "GEOSITE": true, "SRC-GEOIP": true,
@@ -791,6 +794,12 @@ func validateRules(content string) ([]ruleIssue, int) {
 		}
 		if !ruleAllowed[typ] {
 			issues = append(issues, ruleIssue{n, "error", "unsupported rule type: " + parts[0], line})
+			continue
+		}
+		if typ == "AND" || typ == "OR" || typ == "NOT" {
+			if !strings.Contains(line, "(") {
+				issues = append(issues, ruleIssue{n, "warn", "logic rule payload should look like ((NETWORK,UDP),(DST-PORT,443))", line})
+			}
 			continue
 		}
 		if len(parts) < 2 || parts[1] == "" {

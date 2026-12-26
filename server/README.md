@@ -53,6 +53,7 @@ Nikki 会用 UCI 的 mixin 覆盖 `tun.*`、`dns.*`、端口、`log-level`、`mo
 - `GET /api/ping`、`GET /api/state`
 - `GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/reload`
 - `GET/PUT /api/configfields`（表单字段：按行读写 config.yaml 的常用键，只写改动项，保留其余内容与注释）
+- `GET/PUT /api/rulesets`：列出 / 新增 / 修改 / 删除 `rule-providers` 规则集（name、behavior、format、url、interval）以及它在 `rules:` 里的 `RULE-SET` 行（策略组）；新增的规则行插在自定义规则块之后
 - `GET/PUT /api/customrules`
 - `GET /api/backups`、`POST /api/backups/restore`、`POST /api/backups/delete`（支持 `Paths` 批量）
 - `GET /api/rule-test?domain=`：向 mixed-port 发一个 CONNECT 探测，再从 mihomo `/connections` 读回内核实际命中的规则（含 rule-set/.mrs、GEOIP、IP 规则）与策略链；探测不到时退回本地域名规则静态匹配并标记 `probe:false`

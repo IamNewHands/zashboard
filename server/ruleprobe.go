@@ -67,15 +67,19 @@ func (s *Server) probeConnections() ([]probeConn, error) {
 }
 
 // lookupProbeConnection looks for the connection created by probeRuleMatch.
-func (s *Server) lookupProbeConnection(domain string) (ruleProbe, bool) {
+func (s *Server) lookupProbeConnection(domain string, port int) (ruleProbe, bool) {
 	conns, err := s.probeConnections()
 	if err != nil {
 		return ruleProbe{}, false
 	}
+	wantPort := strconv.Itoa(port)
 	for _, c := range conns {
 		host := strings.ToLower(strings.TrimSpace(c.Metadata.Host))
 		sniff := strings.ToLower(strings.TrimSpace(c.Metadata.SniffHost))
 		if host != domain && sniff != domain {
+			continue
+		}
+		if c.Metadata.DestinationPort != "" && c.Metadata.DestinationPort != wantPort {
 			continue
 		}
 		if strings.TrimSpace(c.Rule) == "" {
@@ -86,29 +90,42 @@ func (s *Server) lookupProbeConnection(domain string) (ruleProbe, bool) {
 	return ruleProbe{}, false
 }
 
-// probeRuleMatch opens an HTTP CONNECT tunnel through the mixed port and reads
+// probeRuleMatch opens HTTP CONNECT tunnels through the mixed port and reads
 // back which rule mihomo actually applied. It evaluates rule-sets (mrs),
-// GEOIP and IP rules the same way real traffic does.
+// GEOIP and IP rules the same way real traffic does. Ports are tried in order
+// because a dead destination port makes the connection record vanish too fast
+// to observe.
 func (s *Server) probeRuleMatch(domain string) (ruleProbe, bool) {
+	for _, port := range []int{443, 80} {
+		if p, ok := s.probeRuleMatchPort(domain, port); ok {
+			return p, true
+		}
+	}
+	return ruleProbe{}, false
+}
+
+func (s *Server) probeRuleMatchPort(domain string, port int) (ruleProbe, bool) {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.mixedPort())), 3*time.Second)
 	if err != nil {
 		return ruleProbe{}, false
 	}
 	defer conn.Close()
-	req := fmt.Sprintf("CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nProxy-Connection: keep-alive\r\n\r\n", domain, domain)
+	req := fmt.Sprintf("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\nProxy-Connection: keep-alive\r\n\r\n", domain, port, domain, port)
 	if _, err := conn.Write([]byte(req)); err != nil {
 		return ruleProbe{}, false
 	}
 	go func() {
 		br := bufio.NewReader(conn)
 		_, _ = br.ReadString('\n')
+		// Keep the tunnel alive until probeRuleMatchPort returns.
+		_, _ = br.ReadByte()
 	}()
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if p, ok := s.lookupProbeConnection(domain); ok {
+		if p, ok := s.lookupProbeConnection(domain, port); ok {
 			return p, true
 		}
-		time.Sleep(120 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	return ruleProbe{}, false
 }

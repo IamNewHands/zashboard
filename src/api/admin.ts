@@ -23,6 +23,17 @@ export interface AdminConfigField {
   value: string
 }
 
+export interface AdminRuleSet {
+  name: string
+  behavior: string
+  format: string
+  type: string
+  url: string
+  path: string
+  interval: string
+  policy: string
+}
+
 export interface AdminPolicyGroup {
   name: string
   type: string
@@ -167,6 +178,26 @@ export const saveAdminConfigFields = (values: Record<string, string>, reload: bo
     mixin?: boolean
     reload?: AdminReloadResult
   }>('/api/configfields', 'PUT', { Values: values, Reload: reload })
+
+export const getAdminRuleSets = () =>
+  adminGet<{ items: AdminRuleSet[]; groups: AdminPolicyGroup[] }>('/api/rulesets')
+
+export const saveAdminRuleSet = (item: AdminRuleSet, reload: boolean) =>
+  adminSend<{
+    ok: boolean
+    changed: boolean
+    backup?: string
+    validate?: string
+    items: AdminRuleSet[]
+    reload?: AdminReloadResult
+  }>('/api/rulesets', 'PUT', { ...item, Action: 'save', Reload: reload })
+
+export const deleteAdminRuleSet = (name: string) =>
+  adminSend<{ ok: boolean; changed: boolean; items: AdminRuleSet[] }>('/api/rulesets', 'PUT', {
+    Name: name,
+    Action: 'delete',
+    Reload: true,
+  })
 
 export const getAdminCustomRules = () => adminGet<AdminCustomRulesResponse>('/api/customrules')
 

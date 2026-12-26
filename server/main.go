@@ -47,7 +47,7 @@ type Server struct {
 	mihomoBin  string
 	secret     string
 	apiBase    string
-	allowHost  string
+	allowHosts []string
 	keep       int
 	mihomoVer  string
 	reloadCmd  string
@@ -74,7 +74,7 @@ func main() {
 	mihomoBin := flag.String("mihomo", "/opt/clash/mihomo", "mihomo binary")
 	secret := flag.String("secret", "", "bearer token, required")
 	apiBase := flag.String("api", "http://127.0.0.1:7788", "mihomo api base")
-	allowHost := flag.String("allow-host", "", "cors origin host, empty allows only localhost")
+	allowHost := flag.String("allow-host", "", "cors origin hosts, comma separated, empty allows only localhost")
 	keep := flag.Int("keep", 5, "backups to keep")
 	configPathFlag := flag.String("config", "", "config file to edit, defaults to <clash-dir>/config.yaml")
 	reloadCmd := flag.String("reload-cmd", "", "shell command to reload the core instead of the mihomo API hot reload")
@@ -90,7 +90,7 @@ func main() {
 		mihomoBin:  *mihomoBin,
 		secret:     *secret,
 		apiBase:    strings.TrimRight(*apiBase, "/"),
-		allowHost:  *allowHost,
+		allowHosts: splitHosts(*allowHost),
 		keep:       *keep,
 		reloadCmd:  *reloadCmd,
 		restartCmd: *restartCmd,
@@ -148,7 +148,22 @@ func (s *Server) originAllowed(origin string) bool {
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true
 	}
-	return host == s.allowHost
+	for _, h := range s.allowHosts {
+		if host == h {
+			return true
+		}
+	}
+	return false
+}
+
+func splitHosts(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if h := strings.TrimSpace(part); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func (s *Server) withCORS(next http.Handler) http.Handler {

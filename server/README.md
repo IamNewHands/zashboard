@@ -19,12 +19,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin
   -mihomo /opt/clash/mihomo \
   -secret <your-admin-password> \
   -api http://127.0.0.1:7788 \
-  -allow-host <router-lan-ip> \
+  -allow-host <router-lan-ip>,<tailscale-ip>,<magicdns-name> \
   -keep 5
 ```
 
 - `-secret` 必填，同时用作浏览器的 `Authorization: Bearer <密码>` 和 mihomo API 的 secret。
-- `-allow-host` 是允许跨域访问该 API 的 host（zashboard 跑在 mihomo 的 7788 UI 上）。留空则只允许 localhost。
+- `-allow-host` 是允许跨域访问该 API 的 host（zashboard 跑在 mihomo 的 7788 UI 上），逗号分隔可填多个，按浏览器地址栏实际访问的 host 逐个列出（LAN IP、Tailscale IP、MagicDNS 名各算一个）。留空则只允许 localhost。
 - `-keep` 是保留的 config 备份份数。
 - `-config` 指定要编辑的配置文件，默认是 `<clash-dir>/config.yaml`。跑在 Nikki 上时指向 `/etc/nikki/profiles/config.yaml`。
 - `-reload-cmd` / `-restart-cmd` 用外部命令代替内置的 mihomo API 热加载 / 重启。跑在 Nikki 上时用 `/etc/init.d/nikki reload` 与 `/etc/init.d/nikki restart`，这样每次写入都会重新套用 Nikki 的 mixin 再起内核。
@@ -34,13 +34,13 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin
 ```sh
 # Nikki 的 profile 就是我们的 config.yaml
 /opt/clash/zadmin-server \
-  -listen 192.168.77.1:7789 \
+  -listen <router-lan-ip>:7789 \
   -clash-dir /opt/clash \
   -config /etc/nikki/profiles/config.yaml \
   -mihomo /usr/bin/mihomo \
   -secret <your-admin-password> \
   -api http://127.0.0.1:7788 \
-  -allow-host 192.168.77.1 \
+  -allow-host <router-lan-ip> \
   -keep 5 \
   -reload-cmd '/etc/init.d/nikki reload' \
   -restart-cmd '/etc/init.d/nikki restart'

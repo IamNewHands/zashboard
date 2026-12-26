@@ -574,6 +574,7 @@ const ru: LANG_MESSAGE = {
   cfgConfigFile: 'config.yaml',
   cfgModeForm: 'Форма',
   cfgModeYaml: 'Сырой YAML',
+  cfgNikkiMixinHint: 'Nikki перекрывает: tun, dns, порты, log-level, mode, external-* формируются страницей Nikki в LuCI (mixin) и перезаписывают этот файл; остальные поля — ntp, фильтры sniffer, experimental, bind-address, skip-auth-prefixes — действуют отсюда.',
   cfgFormHint: 'Записываются только изменённые поля; при сохранении выполняется проверка, копия, запись и горячая перезагрузка. В списке по одному элементу на строку.',
   cfgFormNoChange: 'без изменений',
   cfgFormSaved: 'форма сохранена',

@@ -82,6 +82,10 @@ external-ui: ui
 | `server/` | 新增 Go 后端（main.go、go.mod、README.md） |
 | `.gitignore` | 忽略 `server/bin/` |
 
+### 部署在 Nikki 上（可选）
+
+路由器换用 [Nikki](https://github.com/nikkinikki-org/OpenWrt-nikki) 接管内核时，把 `/etc/nikki/profiles/config.yaml` 当作 profile，admin 服务加 `-config /etc/nikki/profiles/config.yaml -mihomo /usr/bin/mihomo -reload-cmd '/etc/init.d/nikki reload' -restart-cmd '/etc/init.d/nikki restart'`；Nikki 的 UCI mixin 会覆盖 `tun.*`、`dns.*`、端口、`log-level`、`mode`、`external-*`，配置页表单会显示黄色提示，其余键仍由本仓库后端写入 profile。
+
 ## 项目来源与维护范围
 
 本仓库基于已归档的 [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard)（2026 年 11 月归档），现独立维护并发布，沿用原项目名称与设计。感谢 Zephyruso 和所有贡献者。

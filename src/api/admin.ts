@@ -154,7 +154,8 @@ export const saveAdminConfig = (content: string, reload: boolean, full: boolean)
 
 export const reloadAdmin = (full: boolean) => adminSend<AdminReloadResult>('/api/reload', 'POST', { Full: full })
 
-export const getAdminConfigFields = () => adminGet<{ fields: AdminConfigField[] }>('/api/configfields')
+export const getAdminConfigFields = () =>
+  adminGet<{ fields: AdminConfigField[]; mixin?: boolean }>('/api/configfields')
 
 export const saveAdminConfigFields = (values: Record<string, string>, reload: boolean) =>
   adminSend<{
@@ -163,6 +164,7 @@ export const saveAdminConfigFields = (values: Record<string, string>, reload: bo
     backup?: string
     validate?: string
     fields: AdminConfigField[]
+    mixin?: boolean
     reload?: AdminReloadResult
   }>('/api/configfields', 'PUT', { Values: values, Reload: reload })
 

@@ -72,6 +72,10 @@ This fork adds a self-hosted **Config** page plus a small Go backend so rules, `
 - `server/` — Go backend (standard library only): `GET /api/ping`, `GET /api/state`, `GET/PUT /api/config`, `POST /api/config/validate`, `POST /api/reload`, `GET/PUT /api/customrules`, `GET /api/backups`, `POST /api/backups/restore`, `POST /api/backups/delete` (`Paths` batch), `GET /api/rule-test?domain=`, `POST /api/profile/fetch`. Custom rules live in `config.yaml` under `# zadmin:custom-start` / `# zadmin:custom-end` as `- TYPE,PAYLOAD,POLICY`. Every write validates with `mihomo -t`, backs up, then replaces atomically; `-secret` is required and no credentials are built in. See [server/README.md](server/README.md).
 - `.gitignore` — ignores `server/bin/`.
 
+### Running on Nikki (optional)
+
+When [Nikki](https://github.com/nikkinikki-org/OpenWrt-nikki) owns the core on OpenWrt, point the admin server at `/etc/nikki/profiles/config.yaml` and pass `-config /etc/nikki/profiles/config.yaml -mihomo /usr/bin/mihomo -reload-cmd '/etc/init.d/nikki reload' -restart-cmd '/etc/init.d/nikki restart'`. Nikki's UCI mixin overrides `tun.*`, `dns.*`, ports, `log-level`, `mode` and `external-*`; the config form shows a warning for that, the remaining keys are still written to the profile by this backend.
+
 ## Origin and scope
 
 Based on [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) (archived in November 2026), this repository is now independently maintained and released for Mihomo and Mihomo Smart, keeping the original name and design. Thanks to Zephyruso and all contributors.

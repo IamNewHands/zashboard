@@ -558,6 +558,7 @@ const zhTW: LANG_MESSAGE = {
   cfgConfigFile: 'config.yaml',
   cfgModeForm: '表單',
   cfgModeYaml: '原始 YAML',
+  cfgNikkiMixinHint: 'Nikki 已接管：tun、dns、連接埠、log-level、mode、external-* 等由 LuCI 的 Nikki 頁面（Mixin）產生並覆蓋，在這裡改它們不會生效；ntp、sniffer 過濾、experimental、bind-address、skip-auth-prefixes 等仍依此處生效。',
   cfgFormHint: '只提交你改過的項目；儲存時先驗證、備份，再寫回並熱載入。清單每行一項。',
   cfgFormNoChange: '沒有改動',
   cfgFormSaved: '表單已儲存',

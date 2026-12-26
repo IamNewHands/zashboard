@@ -163,6 +163,9 @@
 
           <template v-if="configMode === 'form'">
             <div class="text-xs opacity-60">{{ t('cfgFormHint') }}</div>
+            <div v-if="configMixin" class="text-xs text-warning">
+              {{ t('cfgNikkiMixinHint') }}
+            </div>
             <div v-for="g in fieldGroups" :key="g.name" class="flex flex-col gap-2">
               <div class="text-xs font-medium opacity-70">{{ g.name }}</div>
               <div v-for="f in g.fields" :key="f.path" class="flex flex-col gap-1">
@@ -379,6 +382,7 @@ const testResult = ref<TestResult | null>(null)
 const configPath = ref('')
 const configMode = ref<'form' | 'yaml'>('form')
 const configFields = ref<AdminConfigField[]>([])
+const configMixin = ref(false)
 const fieldDrafts = reactive<Record<string, string>>({})
 const configDraft = ref('')
 const configOutput = ref('')
@@ -461,6 +465,7 @@ const loadConfig = async () => {
 const loadFields = async () => {
   const res = await getAdminConfigFields()
   configFields.value = res.fields
+  configMixin.value = Boolean(res.mixin)
   for (const f of res.fields) fieldDrafts[f.path] = f.value
 }
 
@@ -489,6 +494,7 @@ const saveConfigFields = async (full: boolean) => {
     for (const f of configFields.value) values[f.path] = fieldDrafts[f.path] ?? f.value
     const res = await saveAdminConfigFields(values, !full)
     configFields.value = res.fields
+    configMixin.value = Boolean(res.mixin)
     for (const f of res.fields) fieldDrafts[f.path] = f.value
     const lines: string[] = []
     if (res.changed) {

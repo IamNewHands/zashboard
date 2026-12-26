@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -358,8 +359,19 @@ func (s *Server) configFieldList() []map[string]any {
 	return out
 }
 
+// nikkiMixinActive reports whether the Nikki package generates a mixin on top of the
+// profile. When it does, the core-level keys it emits win over the profile file.
+func nikkiMixinActive() bool {
+	for _, p := range []string{"/etc/nikki/ucode/mixin.uc", "/etc/nikki/scripts/include.sh"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleConfigFieldsGet(w http.ResponseWriter, r *http.Request) {
-	s.writeJSON(w, 200, map[string]any{"fields": s.configFieldList()})
+	s.writeJSON(w, 200, map[string]any{"fields": s.configFieldList(), "mixin": nikkiMixinActive()})
 }
 
 func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +414,7 @@ func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	if !changed {
-		s.writeJSON(w, 200, map[string]any{"ok": true, "changed": false, "fields": s.configFieldList()})
+		s.writeJSON(w, 200, map[string]any{"ok": true, "changed": false, "fields": s.configFieldList(), "mixin": nikkiMixinActive()})
 		return
 	}
 	next := strings.Join(lines, "\n")
@@ -415,7 +427,7 @@ func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 500, "write config failed: "+cerr.Error())
 		return
 	}
-	resp := map[string]any{"ok": true, "changed": true, "backup": backup, "validate": vout, "fields": s.configFieldList()}
+	resp := map[string]any{"ok": true, "changed": true, "backup": backup, "validate": vout, "fields": s.configFieldList(), "mixin": nikkiMixinActive()}
 	if req.Reload {
 		code, body := s.hotReload()
 		resp["reload"] = map[string]any{"mode": "hot", "status": code, "output": body}

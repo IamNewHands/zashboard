@@ -50,6 +50,8 @@ type Server struct {
 	allowHost  string
 	keep       int
 	mihomoVer  string
+	reloadCmd  string
+	restartCmd string
 }
 
 type clashRule struct {
@@ -74,6 +76,9 @@ func main() {
 	apiBase := flag.String("api", "http://127.0.0.1:7788", "mihomo api base")
 	allowHost := flag.String("allow-host", "", "cors origin host, empty allows only localhost")
 	keep := flag.Int("keep", 5, "backups to keep")
+	configPathFlag := flag.String("config", "", "config file to edit, defaults to <clash-dir>/config.yaml")
+	reloadCmd := flag.String("reload-cmd", "", "shell command to reload the core instead of the mihomo API hot reload")
+	restartCmd := flag.String("restart-cmd", "/etc/init.d/clash-f50 restart", "shell command to fully restart the core")
 	flag.Parse()
 	if *secret == "" {
 		log.Fatal("secret flag is required")
@@ -87,6 +92,11 @@ func main() {
 		apiBase:    strings.TrimRight(*apiBase, "/"),
 		allowHost:  *allowHost,
 		keep:       *keep,
+		reloadCmd:  *reloadCmd,
+		restartCmd: *restartCmd,
+	}
+	if *configPathFlag != "" {
+		s.configPath = *configPathFlag
 	}
 	s.mihomoVer = s.binaryVersion()
 	mux := http.NewServeMux()
@@ -248,7 +258,28 @@ func (s *Server) rotateBackups() {
 	}
 }
 
+func runShell(ctx context.Context, command string) (string, error) {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
 func (s *Server) hotReload() (int, string) {
+	if s.reloadCmd != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		out, err := runShell(ctx, s.reloadCmd)
+		if err != nil {
+			if out == "" {
+				out = err.Error()
+			}
+			return 500, out
+		}
+		if out == "" {
+			out = "reloaded"
+		}
+		return 200, out
+	}
 	body, err := json.Marshal(map[string]string{"path": s.configPath})
 	if err != nil {
 		return 0, err.Error()
@@ -272,9 +303,7 @@ func (s *Server) hotReload() (int, string) {
 func (s *Server) fullRestart() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/etc/init.d/clash-f50", "restart")
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	return runShell(ctx, s.restartCmd)
 }
 
 func dirBytes(path string) int64 {

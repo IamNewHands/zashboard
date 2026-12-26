@@ -597,6 +597,7 @@ const ru: LANG_MESSAGE = {
   cfgFormHint: 'Записываются только изменённые поля; при сохранении выполняется проверка, копия, запись и горячая перезагрузка. В списке по одному элементу на строку.',
   cfgFormNoChange: 'без изменений',
   cfgFormSaved: 'форма сохранена',
+  cfgFormMapPlaceholder: 'по одной записи в строке: шаблон = DNS-сервер (через запятую), например geosite:geolocation-!cn = https://dns.google/dns-query#默认代理',
   cfgFormListPlaceholder: 'по одному элементу на строку',
   cfgReloadFile: 'Перечитать',
   cfgValidate: 'Проверить',

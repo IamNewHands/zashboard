@@ -581,6 +581,7 @@ const zh: LANG_MESSAGE = {
   cfgFormHint: '只提交你改过的项；保存时先校验、备份，再写回并热加载。列表每行一项。',
   cfgFormNoChange: '没有改动',
   cfgFormSaved: '表单已保存',
+  cfgFormMapPlaceholder: '每行一条：匹配 = DNS 服务器（多个用逗号分隔），例如 geosite:geolocation-!cn = https://dns.google/dns-query#默认代理',
   cfgFormListPlaceholder: '每行一项',
   cfgReloadFile: '重新读取',
   cfgValidate: '校验',

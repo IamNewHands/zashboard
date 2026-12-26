@@ -316,12 +316,12 @@
                   <span class="ml-auto text-[10px] opacity-40">{{ f.path }}</span>
                 </div>
                 <textarea
-                  v-if="f.kind === 'list'"
+                  v-if="f.kind === 'list' || f.kind === 'map'"
                   v-model="fieldDrafts[f.path]"
                   class="textarea textarea-xs w-full font-mono text-xs leading-relaxed"
-                  rows="2"
+                  :rows="f.kind === 'map' ? 3 : 2"
                   spellcheck="false"
-                  :placeholder="t('cfgFormListPlaceholder')"
+                  :placeholder="f.kind === 'map' ? t('cfgFormMapPlaceholder') : t('cfgFormListPlaceholder')"
                 ></textarea>
               </div>
             </div>

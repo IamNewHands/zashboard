@@ -595,6 +595,7 @@ const en = {
   cfgFormHint: 'Only changed fields are written; saving validates, backs up, then writes and hot reloads. One list item per line.',
   cfgFormNoChange: 'no changes',
   cfgFormSaved: 'form saved',
+  cfgFormMapPlaceholder: 'one entry per line: matcher = DNS server (comma separated), e.g. geosite:geolocation-!cn = https://dns.google/dns-query#默认代理',
   cfgFormListPlaceholder: 'one item per line',
   cfgReloadFile: 'Reload file',
   cfgValidate: 'Validate',

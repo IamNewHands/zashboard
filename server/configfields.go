@@ -57,6 +57,8 @@ var configFieldSchema = []configField{
 	{Path: "dns.fake-ip-filter", Group: "DNS", Kind: "list", Label: "Fake-IP 过滤"},
 	{Path: "dns.default-nameserver", Group: "DNS", Kind: "list", Label: "默认 DNS"},
 	{Path: "dns.nameserver", Group: "DNS", Kind: "list", Label: "DNS 服务器"},
+	{Path: "dns.nameserver-policy", Group: "DNS", Kind: "map", Label: "DNS 分流（匹配 = DNS 服务器）"},
+	{Path: "dns.proxy-server-nameserver", Group: "DNS", Kind: "list", Label: "代理节点解析用 DNS"},
 	{Path: "dns.ipv6", Group: "DNS", Kind: "bool", Label: "DNS IPv6"},
 	{Path: "ntp.enable", Group: "NTP", Kind: "bool", Label: "NTP 开关"},
 	{Path: "ntp.interval", Group: "NTP", Kind: "int", Label: "同步间隔（分钟）"},
@@ -86,11 +88,28 @@ func yamlUnquote(s string) string {
 	return s
 }
 
+const plainSafeChars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._:/@+=-?&%~#()"
+
+func plainSafe(v string) bool {
+	for _, r := range v {
+		if r >= 128 {
+			continue
+		}
+		if !strings.ContainsRune(plainSafeChars, r) {
+			return false
+		}
+	}
+	return true
+}
+
 func yamlScalar(v string) string {
 	if v == "" {
 		return `""`
 	}
-	if strings.ContainsAny(v, "\n\r\t#") {
+	if strings.ContainsAny(v, "\n\r\t") {
+		return strconv.Quote(v)
+	}
+	if strings.HasPrefix(v, "#") || strings.Contains(v, " #") || strings.HasSuffix(v, ":") {
 		return strconv.Quote(v)
 	}
 	if strings.HasPrefix(v, "*") || strings.HasPrefix(v, "&") || strings.HasPrefix(v, "!") || strings.HasPrefix(v, "-") || strings.HasPrefix(v, "?") || strings.HasPrefix(v, ":") || strings.HasPrefix(v, "[") || strings.HasPrefix(v, "{") || strings.HasPrefix(v, "'") || strings.HasPrefix(v, "\"") || strings.HasPrefix(v, " ") || strings.HasSuffix(v, " ") {
@@ -99,7 +118,7 @@ func yamlScalar(v string) string {
 	if strings.Contains(v, ": ") {
 		return strconv.Quote(v)
 	}
-	if plainScalarRe.MatchString(v) {
+	if plainSafe(v) {
 		return v
 	}
 	return strconv.Quote(v)
@@ -184,7 +203,104 @@ func getYAMLField(lines []string, path []string, kind string) (string, bool) {
 		}
 		return yamlUnquote(rest), true
 	}
+	if kind == "map" {
+		base := indentOf(raw)
+		childInd := -1
+		for j := idx + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" {
+				continue
+			}
+			if indentOf(lines[j]) <= base {
+				break
+			}
+			if childInd < 0 || indentOf(lines[j]) < childInd {
+				childInd = indentOf(lines[j])
+			}
+		}
+		if childInd < 0 {
+			return "", true
+		}
+		entries := []string{}
+		for j := idx + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" {
+				continue
+			}
+			ind := indentOf(lines[j])
+			if ind <= base {
+				break
+			}
+			if ind != childInd {
+				continue
+			}
+			line := lines[j][ind:]
+			keyPart, inlineVal := "", ""
+			if strings.HasSuffix(line, ":") {
+				keyPart = strings.TrimSuffix(line, ":")
+			} else if c := strings.LastIndex(line, ":"); c >= 0 {
+				keyPart = line[:c]
+				inlineVal = strings.TrimSpace(line[c+1:])
+			} else {
+				continue
+			}
+			key := yamlUnquote(strings.TrimSpace(keyPart))
+			vals := []string{}
+			if inlineVal != "" {
+				for _, p := range strings.Split(inlineVal, ",") {
+					if p = strings.TrimSpace(p); p != "" {
+						vals = append(vals, yamlUnquote(p))
+					}
+				}
+			} else {
+				for k := j + 1; k < len(lines); k++ {
+					u := strings.TrimSpace(lines[k])
+					if u == "" {
+						continue
+					}
+					if indentOf(lines[k]) <= childInd {
+						break
+					}
+					if strings.HasPrefix(u, "- ") {
+						vals = append(vals, yamlUnquote(strings.TrimSpace(u[2:])))
+					}
+				}
+			}
+			entries = append(entries, key+" = "+strings.Join(vals, ", "))
+		}
+		return strings.Join(entries, "\n"), true
+	}
 	return yamlUnquote(rest), true
+}
+
+func yamlQuoteKey(k string) string {
+	return "'" + strings.ReplaceAll(k, "'", "''") + "'"
+}
+
+// splitMapEntry parses a "matcher = server1, server2" line.
+func splitMapEntry(line string) (string, []string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", nil, false
+	}
+	var key, rest string
+	if i := strings.Index(line, " = "); i >= 0 {
+		key, rest = strings.TrimSpace(line[:i]), line[i+3:]
+	} else if i := strings.Index(line, "="); i >= 0 {
+		key, rest = strings.TrimSpace(line[:i]), line[i+1:]
+	} else {
+		return "", nil, false
+	}
+	if key == "" {
+		return "", nil, false
+	}
+	vals := []string{}
+	for _, p := range strings.Split(rest, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			vals = append(vals, p)
+		}
+	}
+	return key, vals, true
 }
 
 func setYAMLField(lines []string, path []string, kind, value string) []string {
@@ -236,12 +352,26 @@ func setYAMLField(lines []string, path []string, kind, value string) []string {
 		for _, it := range items {
 			block = append(block, itemPad+"- "+yamlScalar(it))
 		}
+	} else if kind == "map" {
+		block = append(block, pad+key+":")
+		childPad := strings.Repeat(" ", keyIndent+4)
+		listPad := strings.Repeat(" ", keyIndent+8)
+		for _, raw := range strings.Split(value, "\n") {
+			k, vals, ok := splitMapEntry(raw)
+			if !ok {
+				continue
+			}
+			block = append(block, childPad+yamlQuoteKey(k)+":")
+			for _, v := range vals {
+				block = append(block, listPad+"- "+yamlScalar(v))
+			}
+		}
 	} else {
 		block = []string{pad + key + ": " + yamlScalar(value)}
 	}
 	if idx >= 0 {
 		end := idx + 1
-		if kind == "list" {
+		if kind == "list" || kind == "map" {
 			for end < len(lines) {
 				t := strings.TrimSpace(lines[end])
 				if t == "" {
@@ -251,11 +381,7 @@ func setYAMLField(lines []string, path []string, kind, value string) []string {
 				if indentOf(lines[end]) <= keyIndent {
 					break
 				}
-				if strings.HasPrefix(t, "- ") {
-					end++
-					continue
-				}
-				break
+				end++
 			}
 			for end > idx+1 && strings.TrimSpace(lines[end-1]) == "" {
 				end--
@@ -331,6 +457,19 @@ func normalizeConfigFieldValue(f configField, v string) (string, error) {
 			}
 		}
 		return strings.Join(items, "\n"), nil
+	case "map":
+		entries := []string{}
+		for _, line := range strings.Split(v, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			k, vals, ok := splitMapEntry(line)
+			if !ok {
+				return "", fmt.Errorf("%s: expected 'matcher = server1, server2', got %q", f.Path, strings.TrimSpace(line))
+			}
+			entries = append(entries, k+" = "+strings.Join(vals, ", "))
+		}
+		return strings.Join(entries, "\n"), nil
 	}
 	if v == "" {
 		return "", fmt.Errorf("%s: value is empty", f.Path)

@@ -52,7 +52,7 @@ Nikki 会用 UCI 的 mixin 覆盖 `tun.*`、`dns.*`、端口、`log-level`、`mo
 
 - `GET /api/ping`、`GET /api/state`
 - `GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/reload`
-- `GET/PUT /api/configfields`（表单字段：按行读写 config.yaml 的常用键，只写改动项，保留其余内容与注释）
+- `GET/PUT /api/configfields`（表单字段：按行读写 config.yaml 的常用键，只写改动项，保留其余内容与注释）。字段类型有 bool / int / string / select / list / map，其中 map（如 `dns.nameserver-policy`）用每行一条 `匹配 = 服务器1, 服务器2` 的文本表示
 - `GET/PUT /api/rulesets`：列出 / 新增 / 修改 / 删除 `rule-providers` 规则集（name、behavior、format、url、interval、path）以及它在 `rules:` 里的 `RULE-SET` 行（策略组）；新增的规则行插在自定义规则块之后。`Items` 数组可一次保存多条（只写一次配置）；`Order`（规则集名数组）重排 `rules:` 里各 `RULE-SET` 行的顺序（匹配优先级）；GET 返回的每项带 `order`（规则集序号，0 表示没有 RULE-SET 行）与 `index`（在 rules 里的行号）；`policy` 留空表示该规则集没有 RULE-SET 行（如被 `dns.fake-ip-filter` 引用的 fakeip-filter），此时不会新建规则行
 - `GET/PUT /api/customrules`
 - `GET /api/backups`、`POST /api/backups/restore`、`POST /api/backups/delete`（支持 `Paths` 批量）

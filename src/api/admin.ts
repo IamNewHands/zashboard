@@ -17,7 +17,7 @@ export interface AdminCustomRule {
 export interface AdminConfigField {
   path: string
   group: string
-  kind: 'bool' | 'int' | 'string' | 'select' | 'list'
+  kind: 'bool' | 'int' | 'string' | 'select' | 'list' | 'map'
   label: string
   options?: string[]
   value: string

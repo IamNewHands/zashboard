@@ -581,6 +581,7 @@ const zhTW: LANG_MESSAGE = {
   cfgFormHint: '只提交你改過的項目；儲存時先驗證、備份，再寫回並熱載入。清單每行一項。',
   cfgFormNoChange: '沒有改動',
   cfgFormSaved: '表單已儲存',
+  cfgFormMapPlaceholder: '每行一條：比對 = DNS 伺服器（多個用逗號分隔），例如 geosite:geolocation-!cn = https://dns.google/dns-query#默认代理',
   cfgFormListPlaceholder: '每行一項',
   cfgReloadFile: '重新讀取',
   cfgValidate: '驗證',

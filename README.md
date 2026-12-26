@@ -55,7 +55,7 @@ external-ui: ui
 
 - `src/views/ConfigPage.vue`：四个标签页
   - **规则**：规则命中测试；自定义规则列表（每行 = 类型下拉 + 域名/网址输入 + 策略组下拉 + 删除）。类型含 DOMAIN-SUFFIX、DOMAIN、DOMAIN-KEYWORD、DOMAIN-REGEX、IP-CIDR、IP-CIDR6、GEOIP、GEOSITE；粘贴完整 URL 会自动去掉协议、端口和路径。保存时校验 → 备份 → 原子写 → 热加载。
-  - **配置文件**：直接编辑 config.yaml，支持校验、热加载、保存并热加载、保存并重启。
+  - **配置文件**：默认「表单」模式，把 config.yaml 常用段（基础、TUN、DNS、NTP、Profile、Sniffer、Experimental）做成可视化控件，固定选项为下拉框、布尔为开关、列表每行一项；只写改动的键，保留其余内容与注释；也可切到「原始 YAML」直接编辑。两种模式都支持校验、热加载、保存并热加载、保存并重启。
   - **备份**：列出配置备份、旧版程序、旧版界面、原版界面、规则文件备份；支持回滚（仅配置备份）、单条删除、勾选批量删除；时间按上海时区显示。
   - **订阅**：拉取订阅 URL，校验并预览后再覆盖写入。
 - `src/api/admin.ts`：调用同机 7789 端口的 admin API 客户端。
@@ -66,7 +66,7 @@ external-ui: ui
 
 - 仅用标准库，默认监听 7789 端口，详见 [server/README.md](server/README.md)。
 - 自定义规则保存在 config.yaml 的 `rules:` 顶部，由 `# zadmin:custom-start` / `# zadmin:custom-end` 包住，每行 `- TYPE,PAYLOAD,POLICY`。
-- 接口：`GET /api/ping`、`GET /api/state`、`GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/reload`、`GET/PUT /api/customrules`、`GET /api/backups`、`POST /api/backups/restore`、`POST /api/backups/delete`（支持 `Paths` 批量）、`GET /api/rule-test?domain=`、`POST /api/profile/fetch`。
+- 接口：`GET /api/ping`、`GET /api/state`、`GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/reload`、`GET/PUT /api/configfields`、`GET/PUT /api/customrules`、`GET /api/backups`、`POST /api/backups/restore`、`POST /api/backups/delete`（支持 `Paths` 批量）、`GET /api/rule-test?domain=`、`POST /api/profile/fetch`。
 - 写配置前统一做 `mihomo -t` 校验、备份、原子替换；`-secret` 必填，不内置任何密码或内网地址。
 - 备份/热加载/重启行为见 [server/README.md](server/README.md)。
 

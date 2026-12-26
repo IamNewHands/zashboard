@@ -118,23 +118,104 @@
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-sm font-medium">{{ t('cfgConfigFile') }}</span>
             <span class="max-w-[45%] truncate text-xs opacity-60">{{ configPath }}</span>
-            <button class="btn btn-sm ml-auto" :disabled="configBusy" @click="loadConfig">
+            <div class="join ml-auto">
+              <button
+                class="btn btn-sm join-item"
+                :class="configMode === 'form' ? 'btn-primary' : 'btn-ghost'"
+                @click="configMode = 'form'"
+              >
+                {{ t('cfgModeForm') }}
+              </button>
+              <button
+                class="btn btn-sm join-item"
+                :class="configMode === 'yaml' ? 'btn-primary' : 'btn-ghost'"
+                @click="configMode = 'yaml'"
+              >
+                {{ t('cfgModeYaml') }}
+              </button>
+            </div>
+            <button class="btn btn-sm" :disabled="configBusy" @click="reloadConfigFile">
               {{ t('cfgReloadFile') }}
             </button>
-            <button class="btn btn-sm" :disabled="configBusy" @click="doValidate">
-              {{ t('cfgValidate') }}
-            </button>
-            <button class="btn btn-sm" :disabled="configBusy" @click="doHotReload">
-              {{ t('cfgHotReload') }}
-            </button>
-            <button class="btn btn-sm btn-primary" :disabled="configBusy" @click="doSaveConfig(false)">
+            <template v-if="configMode === 'yaml'">
+              <button class="btn btn-sm" :disabled="configBusy" @click="doValidate">
+                {{ t('cfgValidate') }}
+              </button>
+              <button class="btn btn-sm" :disabled="configBusy" @click="doHotReload">
+                {{ t('cfgHotReload') }}
+              </button>
+            </template>
+            <button
+              class="btn btn-sm btn-primary"
+              :disabled="configBusy"
+              @click="configMode === 'form' ? saveConfigFields(false) : doSaveConfig(false)"
+            >
               {{ t('cfgSaveReload') }}
             </button>
-            <button class="btn btn-sm btn-warning" :disabled="configBusy" @click="doSaveConfig(true)">
+            <button
+              class="btn btn-sm btn-warning"
+              :disabled="configBusy"
+              @click="configMode === 'form' ? saveConfigFields(true) : doSaveConfig(true)"
+            >
               {{ t('cfgSaveRestart') }}
             </button>
           </div>
+
+          <template v-if="configMode === 'form'">
+            <div class="text-xs opacity-60">{{ t('cfgFormHint') }}</div>
+            <div v-for="g in fieldGroups" :key="g.name" class="flex flex-col gap-2">
+              <div class="text-xs font-medium opacity-70">{{ g.name }}</div>
+              <div v-for="f in g.fields" :key="f.path" class="flex flex-col gap-1">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="w-44 shrink-0 truncate" :title="f.label">{{ f.label }}</span>
+                  <input
+                    v-if="f.kind === 'bool'"
+                    type="checkbox"
+                    class="checkbox checkbox-xs"
+                    :checked="fieldDrafts[f.path] === 'true'"
+                    @change="setFieldBool(f.path, $event)"
+                  />
+                  <select
+                    v-else-if="f.kind === 'select'"
+                    v-model="fieldDrafts[f.path]"
+                    class="select select-xs w-36"
+                  >
+                    <option
+                      v-if="fieldDrafts[f.path] && !(f.options || []).includes(fieldDrafts[f.path])"
+                      :value="fieldDrafts[f.path]"
+                    >
+                      {{ fieldDrafts[f.path] }}
+                    </option>
+                    <option v-for="o in f.options || []" :key="o" :value="o">{{ o }}</option>
+                  </select>
+                  <input
+                    v-else-if="f.kind === 'int'"
+                    v-model="fieldDrafts[f.path]"
+                    type="number"
+                    min="0"
+                    class="input input-xs w-28 text-right font-mono"
+                  />
+                  <input
+                    v-else-if="f.kind === 'string'"
+                    v-model="fieldDrafts[f.path]"
+                    class="input input-xs min-w-0 flex-1 font-mono"
+                    spellcheck="false"
+                  />
+                  <span class="ml-auto text-[10px] opacity-40">{{ f.path }}</span>
+                </div>
+                <textarea
+                  v-if="f.kind === 'list'"
+                  v-model="fieldDrafts[f.path]"
+                  class="textarea textarea-xs w-full font-mono text-xs leading-relaxed"
+                  rows="2"
+                  spellcheck="false"
+                  :placeholder="t('cfgFormListPlaceholder')"
+                ></textarea>
+              </div>
+            </div>
+          </template>
           <textarea
+            v-else
             v-model="configDraft"
             class="textarea w-full font-mono text-xs leading-relaxed"
             rows="24"
@@ -248,22 +329,24 @@
 </template>
 
 <script setup lang="ts">
-import type { AdminBackup, AdminPolicyGroup, AdminRuleIssue } from '@/api/admin'
+import type { AdminBackup, AdminConfigField, AdminPolicyGroup, AdminRuleIssue } from '@/api/admin'
 import {
   deleteAdminBackups,
   fetchAdminProfile,
   getAdminBackups,
   getAdminConfig,
+  getAdminConfigFields,
   getAdminCustomRules,
   getAdminState,
   reloadAdmin,
   restoreAdminBackup,
   saveAdminConfig,
+  saveAdminConfigFields,
   saveAdminCustomRules,
   testAdminRule,
   validateAdminConfig,
 } from '@/api/admin'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 type TestResult = {
@@ -294,6 +377,9 @@ const groups = ref<AdminPolicyGroup[]>([])
 const testDomain = ref('')
 const testResult = ref<TestResult | null>(null)
 const configPath = ref('')
+const configMode = ref<'form' | 'yaml'>('form')
+const configFields = ref<AdminConfigField[]>([])
+const fieldDrafts = reactive<Record<string, string>>({})
 const configDraft = ref('')
 const configOutput = ref('')
 const backups = ref<AdminBackup[]>([])
@@ -327,6 +413,18 @@ const policyOptions = computed(() =>
   groups.value.slice().sort((a, b) => Number(a.hidden) - Number(b.hidden)),
 )
 const policyNames = computed(() => policyOptions.value.map((g) => g.name))
+const fieldGroups = computed(() => {
+  const out: { name: string; fields: AdminConfigField[] }[] = []
+  for (const f of configFields.value) {
+    let g = out.find((x) => x.name === f.group)
+    if (!g) {
+      g = { name: f.group, fields: [] }
+      out.push(g)
+    }
+    g.fields.push(f)
+  }
+  return out
+})
 const allSelected = computed(
   () => backups.value.length > 0 && selectedBackups.value.length === backups.value.length,
 )
@@ -360,6 +458,61 @@ const loadConfig = async () => {
   }
 }
 
+const loadFields = async () => {
+  const res = await getAdminConfigFields()
+  configFields.value = res.fields
+  for (const f of res.fields) fieldDrafts[f.path] = f.value
+}
+
+const reloadConfigFile = async () => {
+  configBusy.value = true
+  try {
+    await loadConfig()
+    await loadFields()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+const setFieldBool = (path: string, e: Event) => {
+  fieldDrafts[path] = (e.target as HTMLInputElement).checked ? 'true' : 'false'
+}
+
+const saveConfigFields = async (full: boolean) => {
+  if (full && !window.confirm(t('cfgConfirmRestart'))) return
+  configBusy.value = true
+  configOutput.value = ''
+  try {
+    const values: Record<string, string> = {}
+    for (const f of configFields.value) values[f.path] = fieldDrafts[f.path] ?? f.value
+    const res = await saveAdminConfigFields(values, !full)
+    configFields.value = res.fields
+    for (const f of res.fields) fieldDrafts[f.path] = f.value
+    const lines: string[] = []
+    if (res.changed) {
+      lines.push(t('cfgValidateWritten', { backup: res.backup || '' }))
+      await loadConfig()
+    } else {
+      lines.push(t('cfgFormNoChange'))
+    }
+    if (full) {
+      const r = await reloadAdmin(true)
+      lines.push(t('cfgRestartStatus', { state: r.ok ? t('cfgRestartOk') : t('cfgRestartFailed') }))
+      if (r.output) lines.push(r.output)
+    } else if (res.changed) {
+      lines.push(t('cfgHotReloadStatus', { status: res.reload ? res.reload.status || 0 : 0 }))
+    }
+    configOutput.value = lines.join(NL)
+    statusText.value = t('cfgFormSaved')
+  } catch (e) {
+    configOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
 const refreshAll = async () => {
   busy.value = true
   error.value = ''
@@ -374,6 +527,7 @@ const refreshAll = async () => {
     customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy }))
     customIssues.value = []
     await loadConfig()
+    await loadFields()
     const bk = await getAdminBackups()
     backups.value = bk.backups
     keep.value = bk.keep

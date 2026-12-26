@@ -14,6 +14,15 @@ export interface AdminCustomRule {
   line?: number
 }
 
+export interface AdminConfigField {
+  path: string
+  group: string
+  kind: 'bool' | 'int' | 'string' | 'select' | 'list'
+  label: string
+  options?: string[]
+  value: string
+}
+
 export interface AdminPolicyGroup {
   name: string
   type: string
@@ -144,6 +153,18 @@ export const saveAdminConfig = (content: string, reload: boolean, full: boolean)
   adminSend<AdminWriteResult>('/api/config', 'PUT', { Content: content, Reload: reload, Full: full })
 
 export const reloadAdmin = (full: boolean) => adminSend<AdminReloadResult>('/api/reload', 'POST', { Full: full })
+
+export const getAdminConfigFields = () => adminGet<{ fields: AdminConfigField[] }>('/api/configfields')
+
+export const saveAdminConfigFields = (values: Record<string, string>, reload: boolean) =>
+  adminSend<{
+    ok: boolean
+    changed: boolean
+    backup?: string
+    validate?: string
+    fields: AdminConfigField[]
+    reload?: AdminReloadResult
+  }>('/api/configfields', 'PUT', { Values: values, Reload: reload })
 
 export const getAdminCustomRules = () => adminGet<AdminCustomRulesResponse>('/api/customrules')
 

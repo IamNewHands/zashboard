@@ -96,6 +96,8 @@ func main() {
 	mux.HandleFunc("PUT /api/config", s.handleConfigPut)
 	mux.HandleFunc("POST /api/config/validate", s.handleConfigValidate)
 	mux.HandleFunc("POST /api/reload", s.handleReload)
+	mux.HandleFunc("GET /api/configfields", s.handleConfigFieldsGet)
+	mux.HandleFunc("PUT /api/configfields", s.handleConfigFieldsPut)
 	mux.HandleFunc("GET /api/customrules", s.handleCustomRulesGet)
 	mux.HandleFunc("PUT /api/customrules", s.handleCustomRulesPut)
 	mux.HandleFunc("GET /api/backups", s.handleBackups)

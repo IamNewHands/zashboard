@@ -1,0 +1,424 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+type configField struct {
+	Path    string   `json:"path"`
+	Group   string   `json:"group"`
+	Kind    string   `json:"kind"` // bool, int, string, select, list
+	Label   string   `json:"label"`
+	Options []string `json:"options,omitempty"`
+}
+
+var configFieldSchema = []configField{
+	{Path: "mode", Group: "基础", Kind: "select", Label: "运行模式", Options: []string{"rule", "global", "direct"}},
+	{Path: "log-level", Group: "基础", Kind: "select", Label: "日志级别", Options: []string{"silent", "error", "warning", "info", "debug"}},
+	{Path: "mixed-port", Group: "基础", Kind: "int", Label: "混合端口（HTTP+SOCKS）"},
+	{Path: "socks-port", Group: "基础", Kind: "int", Label: "SOCKS 端口"},
+	{Path: "redir-port", Group: "基础", Kind: "int", Label: "Redir 端口"},
+	{Path: "tproxy-port", Group: "基础", Kind: "int", Label: "TProxy 端口"},
+	{Path: "allow-lan", Group: "基础", Kind: "bool", Label: "允许局域网连接"},
+	{Path: "bind-address", Group: "基础", Kind: "string", Label: "监听地址"},
+	{Path: "ipv6", Group: "基础", Kind: "bool", Label: "启用 IPv6"},
+	{Path: "geodata-mode", Group: "基础", Kind: "bool", Label: "Geodata 模式"},
+	{Path: "tcp-concurrent", Group: "基础", Kind: "bool", Label: "TCP 并发"},
+	{Path: "unified-delay", Group: "基础", Kind: "bool", Label: "统一延迟"},
+	{Path: "find-process-mode", Group: "基础", Kind: "select", Label: "进程查找模式", Options: []string{"off", "strict", "always"}},
+	{Path: "keep-alive-idle", Group: "基础", Kind: "int", Label: "Keep-Alive 空闲（秒）"},
+	{Path: "keep-alive-interval", Group: "基础", Kind: "int", Label: "Keep-Alive 间隔（秒）"},
+	{Path: "external-controller", Group: "基础", Kind: "string", Label: "控制端口"},
+	{Path: "external-ui", Group: "基础", Kind: "string", Label: "面板目录"},
+	{Path: "external-ui-name", Group: "基础", Kind: "string", Label: "面板名称"},
+	{Path: "external-ui-url", Group: "基础", Kind: "string", Label: "面板下载地址"},
+	{Path: "skip-auth-prefixes", Group: "基础", Kind: "list", Label: "跳过认证的来源"},
+	{Path: "tun.enable", Group: "TUN", Kind: "bool", Label: "TUN 开关"},
+	{Path: "tun.stack", Group: "TUN", Kind: "select", Label: "TUN 栈", Options: []string{"gvisor", "system", "mixed"}},
+	{Path: "tun.device", Group: "TUN", Kind: "string", Label: "设备名"},
+	{Path: "tun.auto-route", Group: "TUN", Kind: "bool", Label: "自动路由"},
+	{Path: "tun.auto-detect-interface", Group: "TUN", Kind: "bool", Label: "自动检测出口网卡"},
+	{Path: "tun.auto-redirect", Group: "TUN", Kind: "bool", Label: "自动重定向（nft）"},
+	{Path: "tun.strict-route", Group: "TUN", Kind: "bool", Label: "严格路由"},
+	{Path: "tun.dns-hijack", Group: "TUN", Kind: "list", Label: "DNS 劫持"},
+	{Path: "tun.mtu", Group: "TUN", Kind: "int", Label: "MTU"},
+	{Path: "tun.route-address", Group: "TUN", Kind: "list", Label: "路由地址"},
+	{Path: "dns.enable", Group: "DNS", Kind: "bool", Label: "DNS 开关"},
+	{Path: "dns.listen", Group: "DNS", Kind: "string", Label: "DNS 监听"},
+	{Path: "dns.enhanced-mode", Group: "DNS", Kind: "select", Label: "增强模式", Options: []string{"fake-ip", "redir-host"}},
+	{Path: "dns.fake-ip-range", Group: "DNS", Kind: "string", Label: "Fake-IP 网段"},
+	{Path: "dns.fake-ip-filter", Group: "DNS", Kind: "list", Label: "Fake-IP 过滤"},
+	{Path: "dns.default-nameserver", Group: "DNS", Kind: "list", Label: "默认 DNS"},
+	{Path: "dns.nameserver", Group: "DNS", Kind: "list", Label: "DNS 服务器"},
+	{Path: "dns.ipv6", Group: "DNS", Kind: "bool", Label: "DNS IPv6"},
+	{Path: "ntp.enable", Group: "NTP", Kind: "bool", Label: "NTP 开关"},
+	{Path: "ntp.interval", Group: "NTP", Kind: "int", Label: "同步间隔（分钟）"},
+	{Path: "ntp.port", Group: "NTP", Kind: "int", Label: "NTP 端口"},
+	{Path: "ntp.server", Group: "NTP", Kind: "string", Label: "NTP 服务器"},
+	{Path: "ntp.write-to-system", Group: "NTP", Kind: "bool", Label: "写回系统时间"},
+	{Path: "profile.store-fake-ip", Group: "Profile", Kind: "bool", Label: "保存 Fake-IP"},
+	{Path: "profile.store-selected", Group: "Profile", Kind: "bool", Label: "保存节点选择"},
+	{Path: "sniffer.enable", Group: "Sniffer", Kind: "bool", Label: "嗅探开关"},
+	{Path: "sniffer.skip-domain", Group: "Sniffer", Kind: "list", Label: "跳过嗅探的域名"},
+	{Path: "experimental.quic-go-disable-gso", Group: "Experimental", Kind: "bool", Label: "禁用 QUIC GSO"},
+}
+
+var plainScalarRe = regexp.MustCompile(`^[A-Za-z0-9_./@:+*\-]+$`)
+
+func yamlUnquote(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
+		return s[1 : len(s)-1]
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	return s
+}
+
+func yamlScalar(v string) string {
+	if v == "" {
+		return `""`
+	}
+	if strings.ContainsAny(v, "\n\r\t#") {
+		return strconv.Quote(v)
+	}
+	if strings.HasPrefix(v, "*") || strings.HasPrefix(v, "&") || strings.HasPrefix(v, "!") || strings.HasPrefix(v, "-") || strings.HasPrefix(v, "?") || strings.HasPrefix(v, ":") || strings.HasPrefix(v, "[") || strings.HasPrefix(v, "{") || strings.HasPrefix(v, "'") || strings.HasPrefix(v, "\"") || strings.HasPrefix(v, " ") || strings.HasSuffix(v, " ") {
+		return strconv.Quote(v)
+	}
+	if strings.Contains(v, ": ") {
+		return strconv.Quote(v)
+	}
+	if plainScalarRe.MatchString(v) {
+		return v
+	}
+	return strconv.Quote(v)
+}
+
+func topKeyIndex(lines []string, key string) int {
+	for i, raw := range lines {
+		if indentOf(raw) != 0 {
+			continue
+		}
+		t := strings.TrimSpace(raw)
+		if strings.HasPrefix(t, key+":") {
+			return i
+		}
+	}
+	return -1
+}
+
+func findFieldLine(lines []string, path []string) int {
+	if len(path) == 1 {
+		return topKeyIndex(lines, path[0])
+	}
+	secStart, secEnd := findSection(lines, path[0])
+	if secStart < 0 {
+		return -1
+	}
+	minChild := childIndent(lines, secStart, secEnd)
+	if minChild < 0 {
+		return -1
+	}
+	for i := secStart + 1; i < secEnd; i++ {
+		raw := strings.TrimRight(lines[i], " \t")
+		if strings.TrimSpace(raw) == "" || indentOf(raw) != minChild {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(raw), path[1]+":") {
+			return i
+		}
+	}
+	return -1
+}
+
+func getYAMLField(lines []string, path []string, kind string) (string, bool) {
+	idx := findFieldLine(lines, path)
+	if idx < 0 {
+		return "", false
+	}
+	raw := lines[idx]
+	colon := strings.Index(raw, ":")
+	rest := strings.TrimSpace(raw[colon+1:])
+	if kind == "list" {
+		if rest == "" {
+			items := []string{}
+			keyInd := indentOf(raw)
+			for j := idx + 1; j < len(lines); j++ {
+				t := strings.TrimSpace(lines[j])
+				if t == "" {
+					continue
+				}
+				if indentOf(lines[j]) <= keyInd {
+					break
+				}
+				if strings.HasPrefix(t, "- ") {
+					items = append(items, yamlUnquote(strings.TrimSpace(t[2:])))
+				} else {
+					break
+				}
+			}
+			return strings.Join(items, "\n"), true
+		}
+		if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+			inner := strings.TrimSpace(rest[1 : len(rest)-1])
+			if inner == "" {
+				return "", true
+			}
+			parts := strings.Split(inner, ",")
+			items := make([]string, 0, len(parts))
+			for _, p := range parts {
+				items = append(items, yamlUnquote(strings.TrimSpace(p)))
+			}
+			return strings.Join(items, "\n"), true
+		}
+		return yamlUnquote(rest), true
+	}
+	return yamlUnquote(rest), true
+}
+
+func setYAMLField(lines []string, path []string, kind, value string) []string {
+	idx := findFieldLine(lines, path)
+	key := path[len(path)-1]
+	var keyIndent int
+	if idx >= 0 {
+		keyIndent = indentOf(lines[idx])
+	} else if len(path) == 2 {
+		secStart, secEnd := findSection(lines, path[0])
+		if secStart >= 0 {
+			keyIndent = childIndent(lines, secStart, secEnd)
+			if keyIndent < 0 {
+				keyIndent = 4
+			}
+		} else {
+			keyIndent = 4
+		}
+	}
+	pad := strings.Repeat(" ", keyIndent)
+	var block []string
+	if kind == "list" {
+		items := []string{}
+		for _, line := range strings.Split(value, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				items = append(items, line)
+			}
+		}
+		block = append(block, pad+key+":")
+		listIndent := keyIndent + 4
+		if idx >= 0 {
+			for j := idx + 1; j < len(lines); j++ {
+				t := strings.TrimSpace(lines[j])
+				if t == "" {
+					continue
+				}
+				if indentOf(lines[j]) <= keyIndent {
+					break
+				}
+				if strings.HasPrefix(t, "- ") {
+					listIndent = indentOf(lines[j])
+					break
+				}
+				break
+			}
+		}
+		itemPad := strings.Repeat(" ", listIndent)
+		for _, it := range items {
+			block = append(block, itemPad+"- "+yamlScalar(it))
+		}
+	} else {
+		block = []string{pad + key + ": " + yamlScalar(value)}
+	}
+	if idx >= 0 {
+		end := idx + 1
+		if kind == "list" {
+			for end < len(lines) {
+				t := strings.TrimSpace(lines[end])
+				if t == "" {
+					end++
+					continue
+				}
+				if indentOf(lines[end]) <= keyIndent {
+					break
+				}
+				if strings.HasPrefix(t, "- ") {
+					end++
+					continue
+				}
+				break
+			}
+			for end > idx+1 && strings.TrimSpace(lines[end-1]) == "" {
+				end--
+			}
+		}
+		out := make([]string, 0, len(lines)-(end-idx)+len(block))
+		out = append(out, lines[:idx]...)
+		out = append(out, block...)
+		out = append(out, lines[end:]...)
+		return out
+	}
+	if len(path) == 1 {
+		out := append([]string{}, lines...)
+		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+			out = out[:len(out)-1]
+		}
+		out = append(out, block...)
+		out = append(out, "")
+		return out
+	}
+	secStart, secEnd := findSection(lines, path[0])
+	if secStart < 0 {
+		out := append([]string{}, lines...)
+		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+			out = out[:len(out)-1]
+		}
+		out = append(out, path[0]+":")
+		out = append(out, block...)
+		out = append(out, "")
+		return out
+	}
+	insertAt := secEnd
+	for insertAt > secStart+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
+		insertAt--
+	}
+	out := make([]string, 0, len(lines)+len(block))
+	out = append(out, lines[:insertAt]...)
+	out = append(out, block...)
+	out = append(out, lines[insertAt:]...)
+	return out
+}
+
+func normalizeConfigFieldValue(f configField, v string) (string, error) {
+	v = strings.TrimSpace(v)
+	switch f.Kind {
+	case "bool":
+		if v == "true" || v == "false" {
+			return v, nil
+		}
+		return "", fmt.Errorf("%s: expected true or false", f.Path)
+	case "int":
+		if v == "" {
+			return "", fmt.Errorf("%s: expected a number", f.Path)
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return "", fmt.Errorf("%s: expected a non-negative integer", f.Path)
+		}
+		return strconv.Itoa(n), nil
+	case "select":
+		for _, o := range f.Options {
+			if v == o {
+				return v, nil
+			}
+		}
+		return "", fmt.Errorf("%s: %q is not one of %s", f.Path, v, strings.Join(f.Options, "/"))
+	case "list":
+		items := []string{}
+		for _, line := range strings.Split(v, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				items = append(items, line)
+			}
+		}
+		return strings.Join(items, "\n"), nil
+	}
+	if v == "" {
+		return "", fmt.Errorf("%s: value is empty", f.Path)
+	}
+	return v, nil
+}
+
+func (s *Server) configFieldList() []map[string]any {
+	cfg, err := s.readConfigText()
+	if err != nil {
+		return []map[string]any{}
+	}
+	lines := configLines(cfg)
+	out := make([]map[string]any, 0, len(configFieldSchema))
+	for _, f := range configFieldSchema {
+		v, ok := getYAMLField(lines, strings.Split(f.Path, "."), f.Kind)
+		if !ok && f.Kind == "bool" {
+			v = "false"
+		}
+		item := map[string]any{"path": f.Path, "group": f.Group, "kind": f.Kind, "label": f.Label, "value": v}
+		if len(f.Options) > 0 {
+			item["options"] = f.Options
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (s *Server) handleConfigFieldsGet(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, 200, map[string]any{"fields": s.configFieldList()})
+}
+
+func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Values map[string]string
+		Reload bool
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	cfg, err := s.readConfigText()
+	if err != nil {
+		s.fail(w, 500, "read config failed: "+err.Error())
+		return
+	}
+	lines := configLines(cfg)
+	changed := false
+	for _, f := range configFieldSchema {
+		raw, ok := req.Values[f.Path]
+		if !ok {
+			continue
+		}
+		cur, present := getYAMLField(lines, strings.Split(f.Path, "."), f.Kind)
+		if !present && strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if !present && f.Kind == "bool" && strings.TrimSpace(raw) == "false" {
+			continue
+		}
+		v, verr := normalizeConfigFieldValue(f, raw)
+		if verr != nil {
+			s.fail(w, 400, verr.Error())
+			return
+		}
+		if present && cur == v {
+			continue
+		}
+		lines = setYAMLField(lines, strings.Split(f.Path, "."), f.Kind, v)
+		changed = true
+	}
+	if !changed {
+		s.writeJSON(w, 200, map[string]any{"ok": true, "changed": false, "fields": s.configFieldList()})
+		return
+	}
+	next := strings.Join(lines, "\n")
+	backup, vout, cerr := s.commitConfig(next)
+	if cerr != nil {
+		if backup == "" {
+			s.writeJSON(w, 422, map[string]any{"ok": false, "stage": "validate", "output": vout})
+			return
+		}
+		s.fail(w, 500, "write config failed: "+cerr.Error())
+		return
+	}
+	resp := map[string]any{"ok": true, "changed": true, "backup": backup, "validate": vout, "fields": s.configFieldList()}
+	if req.Reload {
+		code, body := s.hotReload()
+		resp["reload"] = map[string]any{"mode": "hot", "status": code, "output": body}
+	}
+	s.writeJSON(w, 200, resp)
+}

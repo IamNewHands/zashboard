@@ -37,6 +37,11 @@ const childrenRouter = [
     component: () => import('@/views/RulesPage.vue'),
   },
   {
+    path: 'config',
+    name: ROUTE_NAME.config,
+    component: () => import('@/views/ConfigPage.vue'),
+  },
+  {
     path: 'settings',
     name: ROUTE_NAME.settings,
     component: () => import('@/views/SettingsPage.vue'),

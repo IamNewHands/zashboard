@@ -1,0 +1,584 @@
+<template>
+  <div class="size-full overflow-y-auto p-3">
+    <div class="mx-auto flex w-full max-w-5xl flex-col gap-3 pb-10">
+      <div class="base-container flex flex-wrap items-center gap-2 p-2">
+        <button
+          v-for="tab in tabs"
+          :key="tab.key"
+          class="btn btn-sm"
+          :class="active === tab.key ? 'btn-primary' : 'btn-ghost'"
+          @click="active = tab.key"
+        >
+          {{ tab.label }}
+        </button>
+        <span class="ml-auto max-w-[45%] truncate text-xs opacity-60">{{ statusText }}</span>
+        <button class="btn btn-sm btn-ghost" :disabled="busy" @click="refreshAll">
+          {{ t('cfgRefresh') }}
+        </button>
+      </div>
+
+      <div
+        v-if="error"
+        class="base-container border border-error/40 p-3 text-sm break-all whitespace-pre-wrap text-error"
+      >
+        {{ error }}
+      </div>
+
+      <template v-if="active === 'rules'">
+        <div class="base-container flex flex-col gap-2 p-3">
+          <div class="text-sm font-medium">{{ t('cfgRuleTestTitle') }}</div>
+          <div class="flex flex-wrap gap-2">
+            <input
+              v-model="testDomain"
+              class="input input-sm min-w-0 flex-1"
+              :placeholder="t('cfgRuleTestPlaceholder')"
+              @keyup.enter="runRuleTest"
+            />
+            <button
+              class="btn btn-sm btn-primary"
+              :disabled="testing || !testDomain"
+              @click="runRuleTest"
+            >
+              {{ t('cfgTest') }}
+            </button>
+          </div>
+          <div v-if="testText" class="text-xs whitespace-pre-wrap">{{ testText }}</div>
+        </div>
+
+        <div class="base-container flex flex-col gap-2 p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-medium">{{ t('cfgCustomRules') }}</span>
+            <span class="text-xs opacity-60">{{ customRows.length }} {{ t('cfgRulesUnit') }}</span>
+            <span class="text-xs opacity-50">{{ t('cfgPolicyTip') }}</span>
+            <button
+              class="btn btn-sm btn-primary ml-auto"
+              :disabled="savingCustom || busy"
+              @click="saveCustomRules"
+            >
+              {{ t('cfgSave') }}
+            </button>
+          </div>
+          <div v-if="customIssues.length" class="flex flex-col gap-1 text-xs">
+            <div
+              v-for="(issue, i) in customIssues"
+              :key="i"
+              :class="issue.Level === 'error' ? 'text-error' : 'text-warning'"
+            >
+              {{ t('cfgLine', { line: issue.Line }) }} · {{ issue.Message }} · {{ issue.Text }}
+            </div>
+          </div>
+          <div v-for="(row, i) in customRows" :key="i" class="flex flex-wrap items-center gap-2">
+            <span class="w-5 text-right text-xs opacity-50">{{ i + 1 }}</span>
+            <select v-model="row.type" class="select select-xs w-52">
+              <option v-if="row.type && !ruleTypeNames.includes(row.type)" :value="row.type">
+                {{ row.type }}
+              </option>
+              <option v-for="rt in ruleTypes" :key="rt.type" :value="rt.type">
+                {{ rt.type }} · {{ t(rt.labelKey) }}
+              </option>
+            </select>
+            <input
+              v-model="row.payload"
+              class="input input-sm min-w-0 flex-1 font-mono text-xs"
+              :placeholder="t('cfgPayloadPlaceholder')"
+              spellcheck="false"
+            />
+            <select v-model="row.policy" class="select select-xs w-44">
+              <option v-if="row.policy && !policyNames.includes(row.policy)" :value="row.policy">
+                {{ row.policy }}
+              </option>
+              <option v-for="g in policyOptions" :key="g.name" :value="g.name">
+                {{ g.name }}{{ g.hidden ? ' · ' + t('cfgHidden') : '' }}
+              </option>
+            </select>
+            <button
+              class="btn btn-xs btn-ghost"
+              :disabled="savingCustom"
+              @click="removeCustomRow(i)"
+            >
+              {{ t('cfgDelete') }}
+            </button>
+          </div>
+          <button
+            class="btn btn-sm btn-ghost self-start"
+            :disabled="savingCustom"
+            @click="addCustomRow"
+          >
+            {{ t('cfgAddRule') }}
+          </button>
+        </div>
+
+        <div class="base-container p-3 text-xs leading-relaxed opacity-70">
+          {{ t('cfgRuleFormatTip') }}
+        </div>
+      </template>
+
+      <template v-else-if="active === 'config'">
+        <div class="base-container flex flex-col gap-2 p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-medium">{{ t('cfgConfigFile') }}</span>
+            <span class="max-w-[45%] truncate text-xs opacity-60">{{ configPath }}</span>
+            <button class="btn btn-sm ml-auto" :disabled="configBusy" @click="loadConfig">
+              {{ t('cfgReloadFile') }}
+            </button>
+            <button class="btn btn-sm" :disabled="configBusy" @click="doValidate">
+              {{ t('cfgValidate') }}
+            </button>
+            <button class="btn btn-sm" :disabled="configBusy" @click="doHotReload">
+              {{ t('cfgHotReload') }}
+            </button>
+            <button class="btn btn-sm btn-primary" :disabled="configBusy" @click="doSaveConfig(false)">
+              {{ t('cfgSaveReload') }}
+            </button>
+            <button class="btn btn-sm btn-warning" :disabled="configBusy" @click="doSaveConfig(true)">
+              {{ t('cfgSaveRestart') }}
+            </button>
+          </div>
+          <textarea
+            v-model="configDraft"
+            class="textarea w-full font-mono text-xs leading-relaxed"
+            rows="24"
+            spellcheck="false"
+          ></textarea>
+        </div>
+        <div v-if="configOutput" class="base-container p-3">
+          <div class="mb-1 text-sm font-medium">{{ t('cfgResult') }}</div>
+          <pre class="max-h-72 overflow-auto text-xs whitespace-pre-wrap">{{ configOutput }}</pre>
+        </div>
+      </template>
+
+      <template v-else-if="active === 'backups'">
+        <div class="base-container flex flex-col gap-2 p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="flex cursor-pointer items-center gap-1 text-sm font-medium">
+              <input
+                type="checkbox"
+                class="checkbox checkbox-xs"
+                :checked="allSelected"
+                :disabled="busy || !backups.length"
+                @change="toggleAllBackups"
+              />
+              {{ t('cfgBackupsTitle', { keep }) }}
+            </label>
+            <span class="text-xs opacity-60">{{ t('cfgSelectedCount', { count: selectedBackups.length }) }}</span>
+            <button
+              class="btn btn-sm btn-error ml-auto"
+              :disabled="busy || !selectedBackups.length"
+              @click="doDeleteSelected"
+            >
+              {{ t('cfgDeleteSelected') }}
+            </button>
+          </div>
+          <div v-if="!backups.length" class="text-xs opacity-60">{{ t('cfgNoBackups') }}</div>
+          <div
+            v-for="b in backups"
+            :key="b.name"
+            class="border-base-300/40 flex flex-wrap items-center gap-2 border-b py-1 last:border-b-0"
+          >
+            <input
+              type="checkbox"
+              class="checkbox checkbox-xs"
+              :checked="selectedBackups.includes(b.path || b.name)"
+              :disabled="busy"
+              @change="toggleBackup(b)"
+            />
+            <span class="badge badge-sm">{{ kindLabel(b.kind) }}</span>
+            <span class="font-mono text-xs">{{ b.name }}</span>
+            <span class="text-xs opacity-60">{{ prettySize(b.size) }} · {{ b.modTime }}</span>
+            <button
+              v-if="b.restorable !== false"
+              class="btn btn-xs ml-auto"
+              :disabled="busy"
+              @click="doRestore(b)"
+            >
+              {{ t('cfgRestore') }}
+            </button>
+            <button
+              class="btn btn-xs btn-error"
+              :class="{ 'ml-auto': b.restorable === false }"
+              :disabled="busy"
+              @click="doDeleteBackup(b)"
+            >
+              {{ t('cfgDelete') }}
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="base-container flex flex-col gap-2 p-3">
+          <div class="text-sm font-medium">{{ t('cfgProfileTitle') }}</div>
+          <div class="flex flex-wrap gap-2">
+            <input
+              v-model="profileUrl"
+              class="input input-sm min-w-0 flex-1"
+              :placeholder="t('cfgProfilePlaceholder')"
+            />
+            <button
+              class="btn btn-sm btn-primary"
+              :disabled="configBusy || !profileUrl"
+              @click="doFetchProfile"
+            >
+              {{ t('cfgFetchValidate') }}
+            </button>
+          </div>
+          <div v-if="profileNote" class="text-xs whitespace-pre-wrap">{{ profileNote }}</div>
+          <div v-if="profileOutput" class="text-xs whitespace-pre-wrap text-error">
+            {{ profileOutput }}
+          </div>
+          <textarea
+            v-if="profileContent"
+            v-model="profileContent"
+            class="textarea w-full font-mono text-xs leading-relaxed"
+            rows="18"
+            spellcheck="false"
+          ></textarea>
+          <button
+            v-if="profileContent"
+            class="btn btn-sm btn-primary self-start"
+            :disabled="configBusy"
+            @click="applyProfile"
+          >
+            {{ t('cfgOverwrite') }}
+          </button>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import type { AdminBackup, AdminPolicyGroup, AdminRuleIssue } from '@/api/admin'
+import {
+  deleteAdminBackups,
+  fetchAdminProfile,
+  getAdminBackups,
+  getAdminConfig,
+  getAdminCustomRules,
+  getAdminState,
+  reloadAdmin,
+  restoreAdminBackup,
+  saveAdminConfig,
+  saveAdminCustomRules,
+  testAdminRule,
+  validateAdminConfig,
+} from '@/api/admin'
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+type TestResult = {
+  domain: string
+  matched: boolean
+  total: number
+  index?: number
+  type?: string
+  payload?: string
+  proxy?: string
+}
+
+const { t } = useI18n()
+const NL = String.fromCharCode(10)
+
+const active = ref('rules')
+const busy = ref(false)
+const configBusy = ref(false)
+const testing = ref(false)
+const error = ref('')
+const statusText = ref('')
+type CustomRuleRow = { type: string; payload: string; policy: string }
+
+const customRows = ref<CustomRuleRow[]>([])
+const customIssues = ref<AdminRuleIssue[]>([])
+const savingCustom = ref(false)
+const groups = ref<AdminPolicyGroup[]>([])
+const testDomain = ref('')
+const testResult = ref<TestResult | null>(null)
+const configPath = ref('')
+const configDraft = ref('')
+const configOutput = ref('')
+const backups = ref<AdminBackup[]>([])
+const selectedBackups = ref<string[]>([])
+const keep = ref(5)
+const profileUrl = ref('')
+const profileContent = ref('')
+const profileNote = ref('')
+const profileOutput = ref('')
+
+const ruleTypes = [
+  { type: 'DOMAIN-SUFFIX', labelKey: 'cfgTypeDomainSuffix' },
+  { type: 'DOMAIN', labelKey: 'cfgTypeDomain' },
+  { type: 'DOMAIN-KEYWORD', labelKey: 'cfgTypeDomainKeyword' },
+  { type: 'DOMAIN-REGEX', labelKey: 'cfgTypeDomainRegex' },
+  { type: 'IP-CIDR', labelKey: 'cfgTypeIpCidr' },
+  { type: 'IP-CIDR6', labelKey: 'cfgTypeIpCidr6' },
+  { type: 'GEOIP', labelKey: 'cfgTypeGeoip' },
+  { type: 'GEOSITE', labelKey: 'cfgTypeGeosite' },
+]
+const ruleTypeNames = ruleTypes.map((r) => r.type)
+
+const tabs = computed(() => [
+  { key: 'rules', label: t('cfgTabRules') },
+  { key: 'config', label: t('cfgTabConfig') },
+  { key: 'backups', label: t('cfgTabBackups') },
+  { key: 'profile', label: t('cfgTabProfile') },
+])
+
+const policyOptions = computed(() =>
+  groups.value.slice().sort((a, b) => Number(a.hidden) - Number(b.hidden)),
+)
+const policyNames = computed(() => policyOptions.value.map((g) => g.name))
+const allSelected = computed(
+  () => backups.value.length > 0 && selectedBackups.value.length === backups.value.length,
+)
+const prettySize = (n: number) => (n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B')
+const kindLabel = (kind: string) => {
+  if (kind === 'admin') return t('cfgKindAdmin')
+  if (kind === 'manual') return t('cfgKindManual')
+  if (kind === 'legacy') return t('cfgKindLegacy')
+  if (kind === 'server') return t('cfgKindServer')
+  if (kind === 'ui') return t('cfgKindUi')
+  if (kind === 'stock') return t('cfgKindStock')
+  if (kind === 'rulefile') return t('cfgKindRuleFile')
+  return t('cfgKindOther')
+}
+
+const testText = computed(() => {
+  const r = testResult.value
+  if (!r) return ''
+  if (!r.matched) return t('cfgNoMatch', { total: r.total })
+  const rule = (r.type || '') + ',' + (r.payload || '')
+  return t('cfgMatched', { index: r.index || 0, rule, policy: r.proxy || '' })
+})
+
+const loadConfig = async () => {
+  try {
+    const payload = await getAdminConfig()
+    configDraft.value = payload.content
+    configPath.value = payload.path
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+
+const refreshAll = async () => {
+  busy.value = true
+  error.value = ''
+  try {
+    const state = await getAdminState()
+    statusText.value = state.mihomoVersion || 'mihomo'
+    configPath.value = state.config.path
+    backups.value = state.backups
+    groups.value = state.groups || []
+    const custom = await getAdminCustomRules()
+    if (custom.groups && custom.groups.length) groups.value = custom.groups
+    customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy }))
+    customIssues.value = []
+    await loadConfig()
+    const bk = await getAdminBackups()
+    backups.value = bk.backups
+    keep.value = bk.keep
+    selectedBackups.value = selectedBackups.value.filter((p) =>
+      bk.backups.some((b) => (b.path || b.name) === p),
+    )
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+const runRuleTest = async () => {
+  testing.value = true
+  error.value = ''
+  try {
+    testResult.value = await testAdminRule(testDomain.value)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    testing.value = false
+  }
+}
+
+const addCustomRow = () => {
+  customRows.value.push({ type: 'DOMAIN-SUFFIX', payload: '', policy: '' })
+}
+
+const removeCustomRow = (i: number) => {
+  customRows.value.splice(i, 1)
+}
+
+const saveCustomRules = async () => {
+  savingCustom.value = true
+  error.value = ''
+  try {
+    const res = await saveAdminCustomRules(
+      customRows.value.map((r) => ({ text: r.type + ',' + r.payload.trim(), policy: r.policy })),
+    )
+    customIssues.value = res.issues
+    if (!res.ok) {
+      statusText.value = t('cfgRejected', { count: res.issues.length })
+      return
+    }
+    const status = res.reload ? res.reload.status || 0 : 0
+    statusText.value = t('cfgSavedRules', { count: res.rules }) + ' · HTTP ' + status
+    const custom = await getAdminCustomRules()
+    customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy }))
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    savingCustom.value = false
+  }
+}
+
+const doValidate = async () => {
+  configBusy.value = true
+  configOutput.value = ''
+  try {
+    const res = await validateAdminConfig(configDraft.value)
+    const head = res.ok ? t('cfgValidPassed') : t('cfgValidFailed')
+    configOutput.value = head + NL + (res.output || '')
+  } catch (e) {
+    configOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+const doHotReload = async () => {
+  configBusy.value = true
+  configOutput.value = ''
+  try {
+    const res = await reloadAdmin(false)
+    configOutput.value =
+      t('cfgHotReloadStatus', { status: res.status || 0 }) + NL + (res.output || '') + NL + t('cfgUsesFileOnDisk')
+  } catch (e) {
+    configOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+const doSaveConfig = async (full: boolean) => {
+  if (full && !window.confirm(t('cfgConfirmRestart'))) return
+  configBusy.value = true
+  configOutput.value = ''
+  try {
+    const res = await saveAdminConfig(configDraft.value, true, full)
+    const reload = res.reload || { mode: 'hot' }
+    const tail =
+      reload.mode === 'restart'
+        ? t('cfgRestartStatus', { state: reload.ok ? t('cfgRestartOk') : t('cfgRestartFailed') })
+        : t('cfgHotReloadStatus', { status: reload.status || 0 })
+    configOutput.value =
+      t('cfgValidateWritten', { backup: res.backup || '' }) + NL + tail + NL + (reload.output || '')
+  } catch (e) {
+    configOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+const doRestore = async (b: AdminBackup) => {
+  if (!window.confirm(t('cfgConfirmRestore', { name: b.name }))) return
+  busy.value = true
+  configOutput.value = ''
+  try {
+    const res = await restoreAdminBackup(b.name)
+    const status = res.reload ? res.reload.status || 0 : 0
+    configOutput.value = t('cfgRestored', {
+      from: res.from || b.name,
+      backup: res.backup || '',
+      status,
+    })
+  } catch (e) {
+    configOutput.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+const backupKey = (b: AdminBackup) => b.path || b.name
+
+const toggleBackup = (b: AdminBackup) => {
+  const key = backupKey(b)
+  if (selectedBackups.value.includes(key)) {
+    selectedBackups.value = selectedBackups.value.filter((p) => p !== key)
+  } else {
+    selectedBackups.value = [...selectedBackups.value, key]
+  }
+}
+
+const toggleAllBackups = () => {
+  selectedBackups.value = allSelected.value ? [] : backups.value.map(backupKey)
+}
+
+const deleteBackups = async (paths: string[]) => {
+  busy.value = true
+  error.value = ''
+  try {
+    const res = await deleteAdminBackups(paths)
+    backups.value = res.backups
+    selectedBackups.value = selectedBackups.value.filter((p) => !paths.includes(p))
+    statusText.value = t('cfgDeletedCount', { count: res.deleted.length })
+    if (res.failed && res.failed.length) {
+      error.value = res.failed.map((f) => f.path + ': ' + f.error).join(NL)
+    }
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+const doDeleteBackup = async (b: AdminBackup) => {
+  const target = backupKey(b)
+  if (!window.confirm(t('cfgConfirmDelete', { name: target }))) return
+  await deleteBackups([target])
+}
+
+const doDeleteSelected = async () => {
+  const paths = selectedBackups.value.slice()
+  if (!paths.length) return
+  if (!window.confirm(t('cfgConfirmDeleteSelected', { count: paths.length }))) return
+  await deleteBackups(paths)
+}
+
+const doFetchProfile = async () => {
+  configBusy.value = true
+  profileOutput.value = ''
+  profileNote.value = ''
+  profileContent.value = ''
+  try {
+    const res = await fetchAdminProfile(profileUrl.value)
+    profileNote.value = t('cfgDownloaded', {
+      bytes: res.bytes,
+      state: res.ok ? t('cfgValidPassed') : t('cfgValidFailed'),
+      note: res.note || '',
+    })
+    profileOutput.value = res.ok ? '' : res.output || ''
+    profileContent.value = res.ok ? res.content : ''
+  } catch (e) {
+    profileOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+const applyProfile = async () => {
+  if (!window.confirm(t('cfgConfirmOverwrite'))) return
+  configBusy.value = true
+  configOutput.value = ''
+  try {
+    const res = await saveAdminConfig(profileContent.value, true, false)
+    const status = res.reload ? res.reload.status || 0 : 0
+    configOutput.value = t('cfgWritten', { backup: res.backup || '', status })
+    await loadConfig()
+  } catch (e) {
+    configOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+onMounted(refreshAll)
+</script>

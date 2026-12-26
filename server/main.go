@@ -1,0 +1,1134 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const progVersion = "1.0.0"
+
+type customRule struct {
+	Type    string `json:"type"`
+	Payload string `json:"payload"`
+	Policy  string `json:"policy"`
+	Line    int    `json:"line"`
+}
+
+type policyGroup struct {
+    Name   string `json:"name"`
+    Type   string `json:"type"`
+    Hidden bool   `json:"hidden"`
+}
+
+type ruleMatch struct {
+	Index int
+	Rule  clashRule
+}
+
+type Server struct {
+	clashDir   string
+	configPath string
+	rulesDir   string
+	mihomoBin  string
+	secret     string
+	apiBase    string
+	allowHost  string
+	keep       int
+	mihomoVer  string
+}
+
+type clashRule struct {
+	Type    string
+	Payload string
+	Proxy   string
+}
+
+type ruleIssue struct {
+	Line    int
+	Level   string
+	Message string
+	Text    string
+}
+
+func main() {
+	time.Local = time.FixedZone("Asia/Shanghai", 8*3600)
+	listen := flag.String("listen", "127.0.0.1:7789", "listen address")
+	clashDir := flag.String("clash-dir", "/opt/clash", "mihomo workdir")
+	mihomoBin := flag.String("mihomo", "/opt/clash/mihomo", "mihomo binary")
+	secret := flag.String("secret", "", "bearer token, required")
+	apiBase := flag.String("api", "http://127.0.0.1:7788", "mihomo api base")
+	allowHost := flag.String("allow-host", "", "cors origin host, empty allows only localhost")
+	keep := flag.Int("keep", 5, "backups to keep")
+	flag.Parse()
+	if *secret == "" {
+		log.Fatal("secret flag is required")
+	}
+	s := &Server{
+		clashDir:   *clashDir,
+		configPath: filepath.Join(*clashDir, "config.yaml"),
+		rulesDir:   filepath.Join(*clashDir, "custom_rules"),
+		mihomoBin:  *mihomoBin,
+		secret:     *secret,
+		apiBase:    strings.TrimRight(*apiBase, "/"),
+		allowHost:  *allowHost,
+		keep:       *keep,
+	}
+	s.mihomoVer = s.binaryVersion()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/ping", s.handlePing)
+	mux.HandleFunc("GET /api/state", s.handleState)
+	mux.HandleFunc("GET /api/config", s.handleConfigGet)
+	mux.HandleFunc("PUT /api/config", s.handleConfigPut)
+	mux.HandleFunc("POST /api/config/validate", s.handleConfigValidate)
+	mux.HandleFunc("POST /api/reload", s.handleReload)
+	mux.HandleFunc("GET /api/customrules", s.handleCustomRulesGet)
+	mux.HandleFunc("PUT /api/customrules", s.handleCustomRulesPut)
+	mux.HandleFunc("GET /api/backups", s.handleBackups)
+	mux.HandleFunc("POST /api/backups/restore", s.handleRestore)
+	mux.HandleFunc("POST /api/backups/delete", s.handleBackupDelete)
+	mux.HandleFunc("GET /api/rule-test", s.handleRuleTest)
+	mux.HandleFunc("POST /api/profile/fetch", s.handleProfileFetch)
+	h := s.withCORS(s.withAuth(mux))
+	log.Printf("zashboard-admin %s on %s dir=%s %s", progVersion, *listen, s.clashDir, s.mihomoVer)
+	if err := http.ListenAndServe(*listen, h); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func (s *Server) writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("encode: %v", err)
+	}
+}
+
+func (s *Server) fail(w http.ResponseWriter, code int, msg string) {
+	s.writeJSON(w, code, map[string]any{"error": msg})
+}
+
+func (s *Server) originAllowed(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Port() != "7788" {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	return host == s.allowHost
+}
+
+func (s *Server) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && s.originAllowed(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
+			w.Header().Set("Access-Control-Max-Age", "600")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.secret)) != 1 {
+			s.fail(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) binaryVersion() string {
+	out, err := exec.Command(s.mihomoBin, "-v").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+}
+
+func (s *Server) validateConfig(content string) (bool, string) {
+	tmp := filepath.Join(s.clashDir, ".admin-validate.yaml")
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return false, "write temp failed: " + err.Error()
+	}
+	defer os.Remove(tmp)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.mihomoBin, "-t", "-d", s.clashDir, "-f", tmp)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return false, "validate timeout"
+	}
+	if err != nil {
+		return false, strings.TrimSpace(string(out))
+	}
+	return true, strings.TrimSpace(string(out))
+}
+
+func writeAtomic(path string, data []byte) error {
+	tmp := path + ".tmp-admin"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) backupConfig() (string, error) {
+	src, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return "", err
+	}
+	stamp := time.Now().Format("20060102-150405")
+	name := "config.yaml.bak-" + stamp
+	dst := filepath.Join(s.clashDir, name)
+	for i := 2; ; i++ {
+		if _, statErr := os.Stat(dst); os.IsNotExist(statErr) {
+			break
+		}
+		name = fmt.Sprintf("config.yaml.bak-%s-%d", stamp, i)
+		dst = filepath.Join(s.clashDir, name)
+	}
+	if err := os.WriteFile(dst, src, 0o644); err != nil {
+		return "", err
+	}
+	s.rotateBackups()
+	return name, nil
+}
+
+func (s *Server) rotateBackups() {
+	entries, err := os.ReadDir(s.clashDir)
+	if err != nil {
+		return
+	}
+	names := []string{}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "config.yaml.bak-") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	for i, n := range names {
+		if i >= s.keep {
+			os.Remove(filepath.Join(s.clashDir, n))
+		}
+	}
+}
+
+func (s *Server) hotReload() (int, string) {
+	body, err := json.Marshal(map[string]string{"path": s.configPath})
+	if err != nil {
+		return 0, err.Error()
+	}
+	req, err := http.NewRequest(http.MethodPut, s.apiBase+"/configs?force=true", bytes.NewReader(body))
+	if err != nil {
+		return 0, err.Error()
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode, strings.TrimSpace(string(out))
+}
+
+func (s *Server) fullRestart() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/etc/init.d/clash-f50", "restart")
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func dirBytes(path string) int64 {
+	var total int64
+	filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && !info.IsDir() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func (s *Server) listBackups() []map[string]any {
+	out := []map[string]any{}
+	add := func(rel, name, kind string, info os.FileInfo) {
+		size := info.Size()
+		if info.IsDir() {
+			size = dirBytes(filepath.Join(s.clashDir, filepath.FromSlash(rel)))
+		}
+		restorable := !info.IsDir() && (strings.HasPrefix(rel, "config.yaml.") || rel == "config_bak.yaml")
+		out = append(out, map[string]any{"name": name, "path": rel, "kind": kind, "size": size, "modTime": info.ModTime().In(time.Local).Format("2006-01-02 15:04:05"), "restorable": restorable})
+	}
+	if entries, err := os.ReadDir(s.clashDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			kind := ""
+			switch {
+			case strings.HasPrefix(name, "config.yaml.bak-"):
+				kind = "admin"
+			case strings.HasPrefix(name, "config.yaml.pre-"):
+				kind = "manual"
+			case name == "config_bak.yaml":
+				kind = "legacy"
+			case strings.HasPrefix(name, "config.yaml."):
+				kind = "other"
+			case strings.HasPrefix(name, "zadmin-server.bak-"):
+				kind = "server"
+			default:
+				continue
+			}
+			if info, ierr := e.Info(); ierr == nil {
+				add(name, name, kind, info)
+			}
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(s.clashDir, "WebUI")); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			kind := ""
+			if name == "zashboard.stock" {
+				kind = "stock"
+			} else if strings.HasPrefix(name, "zashboard.prev-") {
+				kind = "ui"
+			} else {
+				continue
+			}
+			if info, ierr := e.Info(); ierr == nil {
+				add("WebUI/"+name, name, kind, info)
+			}
+		}
+	}
+	if entries, err := os.ReadDir(s.rulesDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.Contains(name, ".txt.bak-") {
+				continue
+			}
+			if info, ierr := e.Info(); ierr == nil {
+				add("custom_rules/"+name, name, "rulefile", info)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i]["modTime"].(string) > out[j]["modTime"].(string)
+	})
+	return out
+}
+
+func (s *Server) backupPathAllowed(rel string) bool {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, "..") {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(rel))
+	if clean != rel {
+		return false
+	}
+	base := filepath.Base(clean)
+	switch {
+	case strings.HasPrefix(clean, "custom_rules/") && strings.Contains(base, ".txt.bak-"):
+		return true
+	case strings.HasPrefix(clean, "WebUI/"):
+		return strings.HasPrefix(base, "zashboard.prev-") || base == "zashboard.stock"
+	case strings.HasPrefix(clean, "config.yaml.") || clean == "config_bak.yaml":
+		return true
+	case strings.HasPrefix(clean, "zadmin-server.bak-"):
+		return true
+	}
+	return false
+}
+
+func (s *Server) resolveBackupPath(rel string) (string, error) {
+	if !s.backupPathAllowed(rel) {
+		return "", fmt.Errorf("illegal backup path: %s", rel)
+	}
+	target := filepath.Join(s.clashDir, filepath.FromSlash(rel))
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("bad path: %s", rel)
+	}
+	root, err := filepath.Abs(s.clashDir)
+	if err != nil || !strings.HasPrefix(abs, root+string(filepath.Separator)) {
+		return "", fmt.Errorf("illegal backup path: %s", rel)
+	}
+	return target, nil
+}
+
+func (s *Server) handleBackupDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path  string
+		Paths []string
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	raw := append([]string{}, req.Paths...)
+	if strings.TrimSpace(req.Path) != "" {
+		raw = append(raw, req.Path)
+	}
+	paths := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, rel := range raw {
+		rel = strings.TrimSpace(rel)
+		if rel == "" || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		paths = append(paths, rel)
+	}
+	if len(paths) == 0 {
+		s.fail(w, 400, "no backup selected")
+		return
+	}
+	targets := make([]string, 0, len(paths))
+	for _, rel := range paths {
+		target, err := s.resolveBackupPath(rel)
+		if err != nil {
+			s.fail(w, 400, err.Error())
+			return
+		}
+		targets = append(targets, target)
+	}
+	deleted := []string{}
+	failed := []map[string]string{}
+	for i, rel := range paths {
+		info, err := os.Stat(targets[i])
+		if err != nil {
+			failed = append(failed, map[string]string{"path": rel, "error": err.Error()})
+			continue
+		}
+		var derr error
+		if info.IsDir() {
+			derr = os.RemoveAll(targets[i])
+		} else {
+			derr = os.Remove(targets[i])
+		}
+		if derr != nil {
+			failed = append(failed, map[string]string{"path": rel, "error": derr.Error()})
+			continue
+		}
+		deleted = append(deleted, rel)
+	}
+	s.writeJSON(w, 200, map[string]any{"ok": len(failed) == 0, "deleted": deleted, "failed": failed, "backups": s.listBackups()})
+}
+
+func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, 200, map[string]any{"ok": true, "version": progVersion, "mihomo": s.mihomoVer})
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	cfg := map[string]any{"path": s.configPath, "exists": false}
+	if st, err := os.Stat(s.configPath); err == nil {
+		cfg["exists"] = true
+		cfg["size"] = st.Size()
+		cfg["modTime"] = st.ModTime().In(time.Local).Format(time.RFC3339)
+	}
+	s.writeJSON(w, 200, map[string]any{"version": progVersion, "mihomoVersion": s.mihomoVer, "api": s.apiBase, "config": cfg, "groups": s.groupList(), "backups": s.listBackups()})
+}
+
+func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
+	data, err := os.ReadFile(s.configPath)
+	if err != nil {
+		s.fail(w, 404, "read config failed: "+err.Error())
+		return
+	}
+	resp := map[string]any{"path": s.configPath, "content": string(data), "bytes": len(data)}
+	if st, serr := os.Stat(s.configPath); serr == nil {
+		resp["modTime"] = st.ModTime().In(time.Local).Format(time.RFC3339)
+	}
+	s.writeJSON(w, 200, resp)
+}
+
+func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Content string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	ok, out := s.validateConfig(req.Content)
+	s.writeJSON(w, 200, map[string]any{"ok": ok, "output": out})
+}
+
+func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Content string
+		Reload  bool
+		Full    bool
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Content) == "" {
+		s.fail(w, 400, "content is empty")
+		return
+	}
+	ok, out := s.validateConfig(req.Content)
+	if !ok {
+		s.writeJSON(w, 422, map[string]any{"ok": false, "stage": "validate", "output": out})
+		return
+	}
+	backup, err := s.backupConfig()
+	if err != nil {
+		s.fail(w, 500, "backup failed, nothing written: "+err.Error())
+		return
+	}
+	if werr := writeAtomic(s.configPath, []byte(req.Content)); werr != nil {
+		s.fail(w, 500, "write failed: "+werr.Error())
+		return
+	}
+	resp := map[string]any{"ok": true, "backup": backup, "validate": out}
+	if req.Reload {
+		if req.Full {
+			msg, rerr := s.fullRestart()
+			resp["reload"] = map[string]any{"mode": "restart", "ok": rerr == nil, "output": msg}
+		} else {
+			code, body := s.hotReload()
+			resp["reload"] = map[string]any{"mode": "hot", "status": code, "output": body}
+		}
+	}
+	s.writeJSON(w, 200, resp)
+}
+
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Full bool }
+	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	if req.Full {
+		msg, err := s.fullRestart()
+		s.writeJSON(w, 200, map[string]any{"mode": "restart", "ok": err == nil, "output": msg})
+		return
+	}
+	code, body := s.hotReload()
+	s.writeJSON(w, 200, map[string]any{"mode": "hot", "status": code, "output": body})
+}
+
+const (
+	customBlockStart = "# zadmin:custom-start"
+	customBlockEnd   = "# zadmin:custom-end"
+)
+
+func findCustomBlock(lines []string) (int, int) {
+	start, end := -1, -1
+	for i, raw := range lines {
+		t := strings.TrimSpace(raw)
+		if t == customBlockStart && start < 0 {
+			start = i
+		}
+		if t == customBlockEnd && start >= 0 {
+			end = i
+			break
+		}
+	}
+	return start, end
+}
+
+func parseCustomRule(line string) (customRule, bool) {
+	t := strings.TrimSpace(line)
+	if !strings.HasPrefix(t, "- ") {
+		return customRule{}, false
+	}
+	t = strings.TrimSpace(strings.TrimPrefix(t, "- "))
+	if t == "" || strings.HasPrefix(t, "#") {
+		return customRule{}, false
+	}
+	parts := strings.Split(t, ",")
+	if len(parts) < 3 {
+		return customRule{}, false
+	}
+	return customRule{
+		Type:    strings.TrimSpace(parts[0]),
+		Payload: strings.TrimSpace(strings.Join(parts[1:len(parts)-1], ",")),
+		Policy:  strings.TrimSpace(parts[len(parts)-1]),
+	}, true
+}
+
+func (s *Server) customRuleList() []customRule {
+	out := []customRule{}
+	cfg, err := s.readConfigText()
+	if err != nil {
+		return out
+	}
+	lines := configLines(cfg)
+	start, end := findCustomBlock(lines)
+	if start < 0 || end < 0 {
+		return out
+	}
+	for i := start + 1; i < end; i++ {
+		if r, ok := parseCustomRule(lines[i]); ok {
+			r.Line = i + 1
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func replaceCustomBlock(cfg string, rules []customRule) (string, error) {
+	lines := configLines(cfg)
+	block := []string{"    " + customBlockStart}
+	for _, r := range rules {
+		block = append(block, "    - "+r.Type+","+r.Payload+","+r.Policy)
+	}
+	block = append(block, "    "+customBlockEnd)
+	start, end := findCustomBlock(lines)
+	if start >= 0 && end >= 0 {
+		out := make([]string, 0, len(lines)-(end-start+1)+len(block))
+		out = append(out, lines[:start]...)
+		out = append(out, block...)
+		out = append(out, lines[end+1:]...)
+		return strings.Join(out, "\n"), nil
+	}
+	rs, _ := findSection(lines, "rules")
+	if rs < 0 {
+		return "", fmt.Errorf("config has no rules section")
+	}
+	out := make([]string, 0, len(lines)+len(block))
+	out = append(out, lines[:rs+1]...)
+	out = append(out, block...)
+	out = append(out, lines[rs+1:]...)
+	return strings.Join(out, "\n"), nil
+}
+
+func (s *Server) handleCustomRulesGet(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, 200, map[string]any{"rules": s.customRuleList(), "groups": s.groupList()})
+}
+
+func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Rules []struct {
+			Text   string
+			Policy string
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	texts := make([]string, 0, len(req.Rules))
+	policies := make([]string, 0, len(req.Rules))
+	issues := []ruleIssue{}
+	for i, it := range req.Rules {
+		text := strings.TrimSpace(it.Text)
+		if text == "" {
+			continue
+		}
+		policy := strings.TrimSpace(it.Policy)
+		parts := strings.Split(text, ",")
+		if len(parts) >= 3 && s.policyExists(strings.TrimSpace(parts[len(parts)-1])) {
+			policy = strings.TrimSpace(parts[len(parts)-1])
+			text = strings.Join(parts[:len(parts)-1], ",")
+		}
+		if cut := strings.Index(text, ","); cut > 0 {
+			typ := strings.ToUpper(strings.TrimSpace(text[:cut]))
+			payload := strings.TrimSpace(text[cut+1:])
+			if typ == "DOMAIN" || typ == "DOMAIN-SUFFIX" {
+				payload = normalizeDomain(payload)
+			}
+			text = typ + "," + payload
+		}
+		texts = append(texts, text)
+		policies = append(policies, policy)
+		if policy == "" {
+			issues = append(issues, ruleIssue{i + 1, "error", "missing policy group", text})
+		} else if !s.policyExists(policy) {
+			issues = append(issues, ruleIssue{i + 1, "error", "unknown policy group: " + policy, text})
+		}
+	}
+	parsed, count := validateRules(strings.Join(texts, "\n"))
+	issues = append(issues, parsed...)
+	hasError := false
+	for _, it := range issues {
+		if it.Level == "error" {
+			hasError = true
+			break
+		}
+	}
+	if hasError {
+		s.writeJSON(w, 422, map[string]any{"ok": false, "issues": issues, "rules": count})
+		return
+	}
+	rules := make([]customRule, 0, len(texts))
+	for i, text := range texts {
+		parts := strings.SplitN(text, ",", 2)
+		rules = append(rules, customRule{
+			Type:    strings.ToUpper(strings.TrimSpace(parts[0])),
+			Payload: strings.TrimSpace(parts[1]),
+			Policy:  policies[i],
+		})
+	}
+	cfg, err := s.readConfigText()
+	if err != nil {
+		s.fail(w, 500, "read config failed: "+err.Error())
+		return
+	}
+	next, err := replaceCustomBlock(cfg, rules)
+	if err != nil {
+		s.fail(w, 500, err.Error())
+		return
+	}
+	if next == cfg {
+		s.writeJSON(w, 200, map[string]any{"ok": true, "rules": len(rules), "changed": false, "issues": issues})
+		return
+	}
+	backup, vout, cerr := s.commitConfig(next)
+	if cerr != nil {
+		if backup == "" {
+			s.writeJSON(w, 422, map[string]any{"ok": false, "stage": "validate", "output": vout})
+			return
+		}
+		s.fail(w, 500, "write config failed: "+cerr.Error())
+		return
+	}
+	code, body := s.hotReload()
+	s.writeJSON(w, 200, map[string]any{"ok": true, "rules": len(rules), "changed": true, "issues": issues, "backup": backup, "validate": vout, "reload": map[string]any{"mode": "hot", "status": code, "output": body}})
+}
+
+var domainLike = regexp.MustCompile("^[0-9A-Za-z._*:-]+$")
+
+var ruleAllowed = map[string]bool{
+	"DOMAIN": true, "DOMAIN-SUFFIX": true, "DOMAIN-KEYWORD": true, "DOMAIN-REGEX": true,
+	"DOMAIN-WILDCARD": true, "IP-CIDR": true, "IP-CIDR6": true, "IP-SUFFIX": true,
+	"IP-ASN": true, "GEOIP": true, "GEOSITE": true, "SRC-GEOIP": true,
+	"SRC-IP-CIDR": true, "SRC-IP-SUFFIX": true, "SRC-IP-ASN": true,
+	"DST-PORT": true, "SRC-PORT": true, "NETWORK": true, "UID": true,
+	"PROCESS-NAME": true, "PROCESS-PATH": true, "PROCESS-NAME-REGEX": true, "PROCESS-PATH-REGEX": true,
+}
+
+func validateRules(content string) ([]ruleIssue, int) {
+	issues := []ruleIssue{}
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	seen := map[string]int{}
+	count := 0
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		n := i + 1
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		count++
+		parts := strings.Split(line, ",")
+		for j := range parts {
+			parts[j] = strings.TrimSpace(parts[j])
+		}
+		typ := strings.ToUpper(strings.Trim(parts[0], "[]"))
+		if typ == "MATCH" {
+			issues = append(issues, ruleIssue{n, "error", "MATCH is not allowed inside a rule-provider file", line})
+			continue
+		}
+		if typ == "RULE-SET" {
+			issues = append(issues, ruleIssue{n, "error", "RULE-SET cannot be nested inside a rule-provider file", line})
+			continue
+		}
+		if !ruleAllowed[typ] {
+			issues = append(issues, ruleIssue{n, "error", "unsupported rule type: " + parts[0], line})
+			continue
+		}
+		if len(parts) < 2 || parts[1] == "" {
+			issues = append(issues, ruleIssue{n, "error", "missing payload, expected TYPE,PAYLOAD", line})
+			continue
+		}
+		if len(parts) > 2 {
+			extra := strings.ToLower(parts[2])
+			if extra != "no-resolve" && extra != "src" {
+				issues = append(issues, ruleIssue{n, "warn", "third field should be no-resolve; the policy is set by RULE-SET", line})
+			}
+		}
+		if (typ == "IP-CIDR" || typ == "IP-CIDR6") && !strings.Contains(strings.ToLower(line), "no-resolve") {
+			issues = append(issues, ruleIssue{n, "warn", "IP rules should add no-resolve to avoid DNS lookups", line})
+		}
+		if typ == "DOMAIN" || typ == "DOMAIN-SUFFIX" {
+			p := parts[1]
+			if strings.Contains(p, "://") || strings.Contains(p, "/") {
+				issues = append(issues, ruleIssue{n, "error", "write the domain only, no scheme or path", line})
+			} else if !domainLike.MatchString(p) {
+				issues = append(issues, ruleIssue{n, "warn", "domain has unusual characters, please double check", line})
+			}
+		}
+		key := typ + "|" + strings.ToLower(parts[1])
+		if prev, dup := seen[key]; dup {
+			issues = append(issues, ruleIssue{n, "warn", fmt.Sprintf("duplicates line %d", prev), line})
+		} else {
+			seen[key] = n
+		}
+	}
+	return issues, count
+}
+
+func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, 200, map[string]any{"backups": s.listBackups(), "keep": s.keep})
+}
+
+var backupNameRe = regexp.MustCompile("^config[0-9A-Za-z._-]*\\.ya?ml[0-9A-Za-z._-]*$")
+
+func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Name string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	if !backupNameRe.MatchString(req.Name) || strings.Contains(req.Name, "..") {
+		s.fail(w, 400, "illegal backup name")
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(s.clashDir, req.Name))
+	if err != nil {
+		s.fail(w, 404, "read backup failed: "+err.Error())
+		return
+	}
+	ok, out := s.validateConfig(string(data))
+	if !ok {
+		s.writeJSON(w, 422, map[string]any{"ok": false, "stage": "validate", "output": out})
+		return
+	}
+	backup, berr := s.backupConfig()
+	if berr != nil {
+		s.fail(w, 500, "backup of current config failed: "+berr.Error())
+		return
+	}
+	if werr := writeAtomic(s.configPath, data); werr != nil {
+		s.fail(w, 500, "write failed: "+werr.Error())
+		return
+	}
+	code, body := s.hotReload()
+	s.writeJSON(w, 200, map[string]any{"ok": true, "from": req.Name, "backup": backup, "validate": out, "reload": map[string]any{"mode": "hot", "status": code, "output": body}})
+}
+
+func normalizeRuleType(t string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(t) {
+		if r >= 65 && r <= 90 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func normalizeDomain(in string) string {
+	d := strings.TrimSpace(in)
+	if strings.Contains(d, "://") {
+		if u, err := url.Parse(d); err == nil {
+			d = u.Hostname()
+		}
+	} else if i := strings.IndexAny(d, "/?#"); i >= 0 {
+		d = d[:i]
+	}
+	if !strings.Contains(d, "::") {
+		if h, _, ok := strings.Cut(d, ":"); ok {
+			d = h
+		}
+	}
+	return strings.TrimSuffix(strings.ToLower(d), ".")
+}
+
+func (s *Server) fetchClashRules() ([]clashRule, error) {
+	req, err := http.NewRequest(http.MethodGet, s.apiBase+"/rules", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("mihomo /rules returned %d", resp.StatusCode)
+	}
+	var payload struct{ Rules []clashRule }
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	return payload.Rules, nil
+}
+
+func ruleMatchesDomain(domain string, r clashRule) bool {
+	t := normalizeRuleType(r.Type)
+	p := strings.ToLower(r.Payload)
+	switch t {
+	case "DOMAIN":
+		return domain == p
+	case "DOMAINSUFFIX":
+		return domain == p || strings.HasSuffix(domain, "."+p)
+	case "DOMAINKEYWORD":
+		return p != "" && strings.Contains(domain, p)
+	case "DOMAINREGEX":
+		re, err := regexp.Compile(p)
+		return err == nil && re.MatchString(domain)
+	case "MATCH":
+		return true
+	}
+	return false
+}
+
+func (s *Server) matchRule(domain string, rules []clashRule) (ruleMatch, bool) {
+	for i, r := range rules {
+		t := normalizeRuleType(r.Type)
+		if t == "RULESET" || t == "RULEPROVIDER" {
+			continue
+		}
+		if t == "GEOSITE" || t == "GEOIP" || t == "IPCIDR" || t == "IPCIDR6" {
+			continue
+		}
+		if ruleMatchesDomain(domain, r) {
+			return ruleMatch{Index: i + 1, Rule: r}, true
+		}
+	}
+	return ruleMatch{}, false
+}
+
+func (s *Server) handleRuleTest(w http.ResponseWriter, r *http.Request) {
+	domain := normalizeDomain(r.URL.Query().Get("domain"))
+	if domain == "" {
+		s.fail(w, 400, "missing domain")
+		return
+	}
+	rules, err := s.fetchClashRules()
+	if err != nil {
+		s.fail(w, 502, "read rules failed: "+err.Error())
+		return
+	}
+	m, matched := s.matchRule(domain, rules)
+	resp := map[string]any{"domain": domain, "matched": matched, "total": len(rules)}
+	if matched {
+		resp["index"] = m.Index
+		resp["type"] = m.Rule.Type
+		resp["payload"] = m.Rule.Payload
+		resp["proxy"] = m.Rule.Proxy
+	}
+	s.writeJSON(w, 200, resp)
+}
+
+func (s *Server) handleProfileFetch(w http.ResponseWriter, r *http.Request) {
+	var req struct{ URL string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
+		s.fail(w, 400, "bad body: "+err.Error())
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(req.URL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		s.fail(w, 400, "only http/https subscription url is supported")
+		return
+	}
+	httpReq, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		s.fail(w, 400, err.Error())
+		return
+	}
+	httpReq.Header.Set("User-Agent", "clash-verge/v2.0.0")
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		s.fail(w, 502, "fetch subscription failed: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		s.fail(w, 502, fmt.Sprintf("subscription returned HTTP %d", resp.StatusCode))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		s.fail(w, 502, "read subscription failed: "+err.Error())
+		return
+	}
+	content := string(body)
+	if !strings.Contains(content, "proxies:") && !strings.Contains(content, "proxy-groups:") {
+		s.fail(w, 502, "response is not a clash/mihomo yaml, maybe a base64 subscription that needs conversion")
+		return
+	}
+	ok, out := s.validateConfig(content)
+	s.writeJSON(w, 200, map[string]any{"ok": ok, "output": out, "content": content, "bytes": len(body), "note": "preview only, config.yaml was not modified"})
+}
+
+func configLines(cfg string) []string {
+	return strings.Split(strings.ReplaceAll(cfg, "\r\n", "\n"), "\n")
+}
+
+func indentOf(line string) int {
+	n := 0
+	for n < len(line) && line[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+func findSection(lines []string, key string) (int, int) {
+	target := key + ":"
+	for i, raw := range lines {
+		if strings.TrimRight(raw, " \t") != target {
+			continue
+		}
+		j := i + 1
+		for j < len(lines) {
+			t := strings.TrimRight(lines[j], " \t")
+			if t == "" {
+				j++
+				continue
+			}
+			if indentOf(t) == 0 {
+				break
+			}
+			j++
+		}
+		return i, j
+	}
+	return -1, -1
+}
+
+func childIndent(lines []string, start, end int) int {
+	minChild := -1
+	for i := start + 1; i < end; i++ {
+		t := strings.TrimRight(lines[i], " \t")
+		if t == "" {
+			continue
+		}
+		ind := indentOf(t)
+		if ind == 0 {
+			break
+		}
+		if minChild < 0 || ind < minChild {
+			minChild = ind
+		}
+	}
+	return minChild
+}
+
+func (s *Server) readConfigText() (string, error) {
+	b, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func (s *Server) groupList() []policyGroup {
+	out := []policyGroup{}
+	cfg, err := s.readConfigText()
+	if err != nil {
+		return out
+	}
+	lines := configLines(cfg)
+	start, end := findSection(lines, "proxy-groups")
+	if start < 0 {
+		return out
+	}
+	minChild := childIndent(lines, start, end)
+	if minChild < 0 {
+		return out
+	}
+	i := start + 1
+	for i < end {
+		t := strings.TrimRight(lines[i], " \t")
+		if t == "" || indentOf(t) != minChild || !strings.HasPrefix(strings.TrimSpace(t), "- ") {
+			i++
+			continue
+		}
+		g := policyGroup{}
+		applyGroupKV(&g, strings.TrimPrefix(strings.TrimSpace(t), "- "))
+		j := i + 1
+		for j < end {
+			u := strings.TrimRight(lines[j], " \t")
+			if u == "" {
+				j++
+				continue
+			}
+			if indentOf(u) <= minChild {
+				break
+			}
+			applyGroupKV(&g, strings.TrimSpace(u))
+			j++
+		}
+		if g.Name != "" {
+			out = append(out, g)
+		}
+		i = j
+	}
+	return out
+}
+
+func applyGroupKV(g *policyGroup, kv string) {
+	k, v, ok := strings.Cut(kv, ":")
+	if !ok {
+		return
+	}
+	switch strings.TrimSpace(k) {
+	case "name":
+		g.Name = strings.TrimSpace(v)
+	case "type":
+		g.Type = strings.TrimSpace(v)
+	case "hidden":
+		g.Hidden = strings.TrimSpace(v) == "true"
+	}
+}
+
+func (s *Server) policyExists(policy string) bool {
+	switch policy {
+	case "":
+		return false
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE":
+		return true
+	}
+	for _, g := range s.groupList() {
+		if g.Name == policy {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) commitConfig(content string) (string, string, error) {
+	ok, out := s.validateConfig(content)
+	if !ok {
+		return "", out, fmt.Errorf("%s", out)
+	}
+	backup, err := s.backupConfig()
+	if err != nil {
+		return "", out, err
+	}
+	if err := writeAtomic(s.configPath, []byte(content)); err != nil {
+		return backup, out, err
+	}
+	return backup, out, nil
+}
+
+

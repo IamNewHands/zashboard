@@ -192,6 +192,13 @@
               {{ t('cfgLine', { line: issue.Line }) }} · {{ issue.Message }} · {{ issue.Text }}
             </div>
           </div>
+          <button
+            class="btn btn-sm btn-ghost self-start"
+            :disabled="savingCustom"
+            @click="addCustomRow"
+          >
+            {{ t('cfgAddRule') }}
+          </button>
           <div v-for="(row, i) in customRows" :key="i" class="flex flex-wrap items-center gap-2">
             <span class="w-5 text-right text-xs opacity-50">{{ i + 1 }}</span>
             <select v-model="row.type" class="select select-xs w-52" @change="onRuleTypeChange(row)">
@@ -233,13 +240,6 @@
               {{ t('cfgDelete') }}
             </button>
           </div>
-          <button
-            class="btn btn-sm btn-ghost self-start"
-            :disabled="savingCustom"
-            @click="addCustomRow"
-          >
-            {{ t('cfgAddRule') }}
-          </button>
         </div>
 
         <div class="base-container p-3 text-xs leading-relaxed opacity-70">

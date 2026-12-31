@@ -23,10 +23,11 @@ import (
 const progVersion = "1.0.0"
 
 type customRule struct {
-	Type    string `json:"type"`
-	Payload string `json:"payload"`
-	Policy  string `json:"policy"`
-	Line    int    `json:"line"`
+	Type      string `json:"type"`
+	Payload   string `json:"payload"`
+	Policy    string `json:"policy"`
+	NoResolve bool   `json:"noResolve,omitempty"`
+	Line      int    `json:"line"`
 }
 
 type policyGroup struct {
@@ -623,10 +624,19 @@ func parseCustomRule(line string) (customRule, bool) {
 	if len(parts) < 3 {
 		return customRule{}, false
 	}
+	noResolve := false
+	if strings.EqualFold(strings.TrimSpace(parts[len(parts)-1]), "no-resolve") {
+		noResolve = true
+		parts = parts[:len(parts)-1]
+	}
+	if len(parts) < 3 {
+		return customRule{}, false
+	}
 	return customRule{
-		Type:    strings.TrimSpace(parts[0]),
-		Payload: strings.TrimSpace(strings.Join(parts[1:len(parts)-1], ",")),
-		Policy:  strings.TrimSpace(parts[len(parts)-1]),
+		Type:      strings.TrimSpace(parts[0]),
+		Payload:   strings.TrimSpace(strings.Join(parts[1:len(parts)-1], ",")),
+		Policy:    strings.TrimSpace(parts[len(parts)-1]),
+		NoResolve: noResolve,
 	}, true
 }
 
@@ -654,7 +664,11 @@ func replaceCustomBlock(cfg string, rules []customRule) (string, error) {
 	lines := configLines(cfg)
 	block := []string{"    " + customBlockStart}
 	for _, r := range rules {
-		block = append(block, "    - "+r.Type+","+r.Payload+","+r.Policy)
+		line := "    - " + r.Type + "," + r.Payload + "," + r.Policy
+		if r.NoResolve {
+			line += ",no-resolve"
+		}
+		block = append(block, line)
 	}
 	block = append(block, "    "+customBlockEnd)
 	start, end := findCustomBlock(lines)
@@ -683,8 +697,9 @@ func (s *Server) handleCustomRulesGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Rules []struct {
-			Text   string
-			Policy string
+			Text      string
+			Policy    string
+			NoResolve bool
 		}
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
@@ -693,14 +708,21 @@ func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 	}
 	texts := make([]string, 0, len(req.Rules))
 	policies := make([]string, 0, len(req.Rules))
+	noResolves := make([]bool, 0, len(req.Rules))
 	issues := []ruleIssue{}
 	for i, it := range req.Rules {
 		text := strings.TrimSpace(it.Text)
 		if text == "" {
 			continue
 		}
+		noResolve := it.NoResolve
 		policy := strings.TrimSpace(it.Policy)
 		parts := strings.Split(text, ",")
+		if len(parts) >= 2 && strings.EqualFold(strings.TrimSpace(parts[len(parts)-1]), "no-resolve") {
+			noResolve = true
+			parts = parts[:len(parts)-1]
+			text = strings.Join(parts, ",")
+		}
 		if len(parts) >= 3 && s.policyExists(strings.TrimSpace(parts[len(parts)-1])) {
 			policy = strings.TrimSpace(parts[len(parts)-1])
 			text = strings.Join(parts[:len(parts)-1], ",")
@@ -715,13 +737,21 @@ func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 		}
 		texts = append(texts, text)
 		policies = append(policies, policy)
+		noResolves = append(noResolves, noResolve)
 		if policy == "" {
 			issues = append(issues, ruleIssue{i + 1, "error", "missing policy group", text})
 		} else if !s.policyExists(policy) {
 			issues = append(issues, ruleIssue{i + 1, "error", "unknown policy group: " + policy, text})
 		}
 	}
-	parsed, count := validateRules(strings.Join(texts, "\n"))
+	valTexts := make([]string, len(texts))
+	for i, text := range texts {
+		valTexts[i] = text
+		if noResolves[i] {
+			valTexts[i] = text + ",no-resolve"
+		}
+	}
+	parsed, count := validateRules(strings.Join(valTexts, "\n"))
 	issues = append(issues, parsed...)
 	hasError := false
 	for _, it := range issues {
@@ -737,10 +767,15 @@ func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 	rules := make([]customRule, 0, len(texts))
 	for i, text := range texts {
 		parts := strings.SplitN(text, ",", 2)
+		payload := ""
+		if len(parts) > 1 {
+			payload = strings.TrimSpace(parts[1])
+		}
 		rules = append(rules, customRule{
-			Type:    strings.ToUpper(strings.TrimSpace(parts[0])),
-			Payload: strings.TrimSpace(parts[1]),
-			Policy:  policies[i],
+			Type:      strings.ToUpper(strings.TrimSpace(parts[0])),
+			Payload:   payload,
+			Policy:    policies[i],
+			NoResolve: noResolves[i],
 		})
 	}
 	cfg, err := s.readConfigText()

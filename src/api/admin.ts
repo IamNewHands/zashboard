@@ -11,6 +11,7 @@ export interface AdminCustomRule {
   type: string
   payload: string
   policy: string
+  noResolve?: boolean
   line?: number
 }
 
@@ -236,7 +237,9 @@ export const fetchAdminProfile = (url: string) =>
     { URL: url },
   )
 
-export const saveAdminCustomRules = async (rules: { text: string; policy: string }[]) => {
+export const saveAdminCustomRules = async (
+  rules: { text: string; policy: string; noResolve?: boolean }[],
+) => {
   const res = await fetch(adminOrigin() + '/api/customrules', {
     method: 'PUT',
     headers: authHeaders(true),

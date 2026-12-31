@@ -160,12 +160,28 @@
             <span class="text-xs opacity-60">{{ customRows.length }} {{ t('cfgRulesUnit') }}</span>
             <span class="text-xs opacity-50">{{ t('cfgPolicyTip') }}</span>
             <button
-              class="btn btn-sm btn-primary ml-auto"
+              class="btn btn-sm ml-auto"
+              :disabled="configBusy || savingCustom || busy"
+              @click="reloadConfigFromRules"
+            >
+              {{ t('cfgReloadNow') }}
+            </button>
+            <button
+              class="btn btn-sm btn-primary"
               :disabled="savingCustom || busy"
               @click="saveCustomRules"
             >
               {{ t('cfgSave') }}
             </button>
+          </div>
+          <div
+            v-if="customNotice"
+            class="flex items-start gap-2 rounded border p-2 text-xs"
+            :class="customNoticeClass"
+            role="status"
+          >
+            <span class="flex-1">{{ customNotice.text }}</span>
+            <button class="btn btn-xs btn-ghost" @click="customNotice = null">×</button>
           </div>
           <div v-if="customIssues.length" class="flex flex-col gap-1 text-xs">
             <div
@@ -178,7 +194,7 @@
           </div>
           <div v-for="(row, i) in customRows" :key="i" class="flex flex-wrap items-center gap-2">
             <span class="w-5 text-right text-xs opacity-50">{{ i + 1 }}</span>
-            <select v-model="row.type" class="select select-xs w-52">
+            <select v-model="row.type" class="select select-xs w-52" @change="onRuleTypeChange(row)">
               <option v-if="row.type && !ruleTypeNames.includes(row.type)" :value="row.type">
                 {{ row.type }}
               </option>
@@ -192,6 +208,15 @@
               :placeholder="payloadPlaceholder(row.type)"
               spellcheck="false"
             />
+            <select
+              v-if="isIpRule(row.type)"
+              v-model="row.noResolve"
+              class="select select-xs w-44"
+              :title="t('cfgNoResolveTip')"
+            >
+              <option :value="false">{{ t('cfgNoResolveOff') }}</option>
+              <option :value="true">{{ t('cfgNoResolveOn') }}</option>
+            </select>
             <select v-model="row.policy" class="select select-xs w-44">
               <option v-if="row.policy && !policyNames.includes(row.policy)" :value="row.policy">
                 {{ row.policy }}
@@ -492,7 +517,7 @@ const configBusy = ref(false)
 const testing = ref(false)
 const error = ref('')
 const statusText = ref('')
-type CustomRuleRow = { type: string; payload: string; policy: string }
+type CustomRuleRow = { type: string; payload: string; policy: string; noResolve: boolean }
 
 const customRows = ref<CustomRuleRow[]>([])
 const ruleSets = ref<AdminRuleSet[]>([])
@@ -538,6 +563,14 @@ const newRuleSet = ref({
   policy: '',
 })
 const customIssues = ref<AdminRuleIssue[]>([])
+type RulesNotice = { kind: 'ok' | 'warn' | 'error'; text: string }
+const customNotice = ref<RulesNotice | null>(null)
+const customNoticeClass = computed(() => {
+  if (!customNotice.value) return ''
+  if (customNotice.value.kind === 'ok') return 'border-success/40 bg-success/10 text-success'
+  if (customNotice.value.kind === 'warn') return 'border-warning/40 bg-warning/10 text-warning'
+  return 'border-error/40 bg-error/10 text-error'
+})
 const savingCustom = ref(false)
 const groups = ref<AdminPolicyGroup[]>([])
 const testDomain = ref('')
@@ -571,6 +604,11 @@ const ruleTypes = [
   { type: 'NOT', labelKey: 'cfgTypeNot' },
 ]
 const ruleTypeNames = ruleTypes.map((r) => r.type)
+const ipRuleTypes = ['IP-CIDR', 'IP-CIDR6']
+const isIpRule = (type: string) => ipRuleTypes.includes(type)
+const onRuleTypeChange = (row: CustomRuleRow) => {
+  row.noResolve = isIpRule(row.type)
+}
 const payloadPlaceholder = (type: string) =>
   type === 'AND' || type === 'OR' || type === 'NOT'
     ? '((NETWORK,UDP),(DST-PORT,443))'
@@ -714,8 +752,9 @@ const refreshAll = async () => {
     groups.value = state.groups || []
     const custom = await getAdminCustomRules()
     if (custom.groups && custom.groups.length) groups.value = custom.groups
-    customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy }))
+    customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy, noResolve: Boolean(r.noResolve) }))
     customIssues.value = []
+    customNotice.value = null
     const rs = await getAdminRuleSets()
     ruleSets.value = rs.items
     markRuleSetBase()
@@ -812,7 +851,7 @@ const addRuleSet = async () => {
 }
 
 const addCustomRow = () => {
-  customRows.value.push({ type: 'DOMAIN-SUFFIX', payload: '', policy: '' })
+  customRows.value.push({ type: 'DOMAIN-SUFFIX', payload: '', policy: '', noResolve: false })
 }
 
 const removeCustomRow = (i: number) => {
@@ -822,21 +861,35 @@ const removeCustomRow = (i: number) => {
 const saveCustomRules = async () => {
   savingCustom.value = true
   error.value = ''
+  customNotice.value = null
   try {
     const res = await saveAdminCustomRules(
-      customRows.value.map((r) => ({ text: r.type + ',' + r.payload.trim(), policy: r.policy })),
+      customRows.value.map((r) => ({
+        text: r.type + ',' + r.payload.trim(),
+        policy: r.policy,
+        noResolve: isIpRule(r.type) && r.noResolve,
+      })),
     )
     customIssues.value = res.issues
     if (!res.ok) {
       statusText.value = t('cfgRejected', { count: res.issues.length })
+      customNotice.value = { kind: 'error', text: t('cfgRulesRejected', { count: res.issues.length }) }
       return
     }
     const status = res.reload ? res.reload.status || 0 : 0
     statusText.value = t('cfgSavedRules', { count: res.rules }) + ' · HTTP ' + status
     const custom = await getAdminCustomRules()
-    customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy }))
+    customRows.value = custom.rules.map((r) => ({ type: r.type, payload: r.payload, policy: r.policy, noResolve: Boolean(r.noResolve) }))
+    if (!res.changed) {
+      customNotice.value = { kind: 'ok', text: t('cfgRulesSaveNoChange') }
+    } else if (status >= 200 && status < 300) {
+      customNotice.value = { kind: 'ok', text: t('cfgRulesSaveOk', { count: res.rules, status }) }
+    } else {
+      customNotice.value = { kind: 'warn', text: t('cfgRulesSaveWarn', { count: res.rules, status }) }
+    }
   } catch (e) {
     error.value = (e as Error).message
+    customNotice.value = { kind: 'error', text: (e as Error).message }
   } finally {
     savingCustom.value = false
   }
@@ -865,6 +918,27 @@ const doHotReload = async () => {
       t('cfgHotReloadStatus', { status: res.status || 0 }) + NL + (res.output || '') + NL + t('cfgUsesFileOnDisk')
   } catch (e) {
     configOutput.value = (e as Error).message
+  } finally {
+    configBusy.value = false
+  }
+}
+
+const reloadConfigFromRules = async () => {
+  configBusy.value = true
+  error.value = ''
+  customNotice.value = null
+  try {
+    const res = await reloadAdmin(false)
+    const status = res.status || 0
+    statusText.value = t('cfgHotReloadStatus', { status })
+    if (status >= 200 && status < 300) {
+      customNotice.value = { kind: 'ok', text: t('cfgRulesReloadOk', { status }) }
+    } else {
+      customNotice.value = { kind: 'warn', text: t('cfgRulesReloadWarn', { status }) }
+    }
+  } catch (e) {
+    error.value = (e as Error).message
+    customNotice.value = { kind: 'error', text: (e as Error).message }
   } finally {
     configBusy.value = false
   }

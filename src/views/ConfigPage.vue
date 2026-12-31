@@ -851,7 +851,7 @@ const addRuleSet = async () => {
 }
 
 const addCustomRow = () => {
-  customRows.value.push({ type: 'DOMAIN-SUFFIX', payload: '', policy: '', noResolve: false })
+  customRows.value.unshift({ type: 'DOMAIN-SUFFIX', payload: '', policy: '', noResolve: false })
 }
 
 const removeCustomRow = (i: number) => {

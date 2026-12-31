@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -753,17 +754,6 @@ func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 	}
 	parsed, count := validateRules(strings.Join(valTexts, "\n"))
 	issues = append(issues, parsed...)
-	hasError := false
-	for _, it := range issues {
-		if it.Level == "error" {
-			hasError = true
-			break
-		}
-	}
-	if hasError {
-		s.writeJSON(w, 422, map[string]any{"ok": false, "issues": issues, "rules": count})
-		return
-	}
 	rules := make([]customRule, 0, len(texts))
 	for i, text := range texts {
 		parts := strings.SplitN(text, ",", 2)
@@ -781,6 +771,18 @@ func (s *Server) handleCustomRulesPut(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.readConfigText()
 	if err != nil {
 		s.fail(w, 500, "read config failed: "+err.Error())
+		return
+	}
+	issues = append(issues, checkCustomRuleConflicts(rules, configRulesOutsideCustomBlock(cfg))...)
+	hasError := false
+	for _, it := range issues {
+		if it.Level == "error" {
+			hasError = true
+			break
+		}
+	}
+	if hasError {
+		s.writeJSON(w, 422, map[string]any{"ok": false, "issues": issues, "rules": count})
 		return
 	}
 	next, err := replaceCustomBlock(cfg, rules)
@@ -820,7 +822,6 @@ var ruleAllowed = map[string]bool{
 func validateRules(content string) ([]ruleIssue, int) {
 	issues := []ruleIssue{}
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	seen := map[string]int{}
 	count := 0
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -873,14 +874,280 @@ func validateRules(content string) ([]ruleIssue, int) {
 				issues = append(issues, ruleIssue{n, "warn", "domain has unusual characters, please double check", line})
 			}
 		}
-		key := typ + "|" + strings.ToLower(parts[1])
-		if prev, dup := seen[key]; dup {
-			issues = append(issues, ruleIssue{n, "warn", fmt.Sprintf("duplicates line %d", prev), line})
-		} else {
-			seen[key] = n
-		}
 	}
 	return issues, count
+}
+
+func parseConfigRule(line string) (customRule, bool) {
+	t := strings.TrimSpace(line)
+	if !strings.HasPrefix(t, "- ") {
+		return customRule{}, false
+	}
+	t = strings.TrimSpace(strings.TrimPrefix(t, "- "))
+	if t == "" || strings.HasPrefix(t, "#") {
+		return customRule{}, false
+	}
+	parts := strings.Split(t, ",")
+	if len(parts) < 2 {
+		return customRule{}, false
+	}
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	noResolve := false
+	if len(parts) >= 3 && strings.EqualFold(parts[len(parts)-1], "no-resolve") {
+		noResolve = true
+		parts = parts[:len(parts)-1]
+	}
+	typ := strings.ToUpper(parts[0])
+	if len(parts) == 2 {
+		return customRule{Type: typ, Payload: "", Policy: parts[1], NoResolve: noResolve}, true
+	}
+	return customRule{
+		Type:      typ,
+		Payload:   strings.Join(parts[1:len(parts)-1], ","),
+		Policy:    parts[len(parts)-1],
+		NoResolve: noResolve,
+	}, true
+}
+
+func configRulesOutsideCustomBlock(cfg string) []customRule {
+	lines := configLines(cfg)
+	start, end := findSection(lines, "rules")
+	if start < 0 {
+		return nil
+	}
+	out := []customRule{}
+	inCustom := false
+	for i := start + 1; i < end; i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == customBlockStart {
+			inCustom = true
+			continue
+		}
+		if t == customBlockEnd {
+			inCustom = false
+			continue
+		}
+		if inCustom {
+			continue
+		}
+		r, ok := parseConfigRule(lines[i])
+		if !ok || r.Type == "MATCH" || r.Type == "RULE-SET" {
+			continue
+		}
+		r.Line = i + 1
+		out = append(out, r)
+	}
+	return out
+}
+
+func normalizeRulePayload(typ, payload string) string {
+	p := strings.TrimSpace(payload)
+	switch typ {
+	case "IP-CIDR", "IP-CIDR6":
+		if pref, err := netip.ParsePrefix(p); err == nil {
+			return pref.Masked().String()
+		}
+	case "DOMAIN", "DOMAIN-SUFFIX":
+		return strings.TrimSuffix(strings.ToLower(p), ".")
+	}
+	return strings.ToLower(p)
+}
+
+func isSubdomainOf(a, b string) bool {
+	a = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(a)), ".")
+	b = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(b)), ".")
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasSuffix(a, "."+b)
+}
+
+func prefixesOverlap(a, b netip.Prefix) bool {
+	if a.Addr().Is4() != b.Addr().Is4() {
+		return false
+	}
+	return a.Masked().Contains(b.Addr()) || b.Masked().Contains(a.Addr())
+}
+
+type ruleRelation int
+
+const (
+	ruleRelNone ruleRelation = iota
+	ruleRelDuplicate
+	ruleRelConflict
+	ruleRelOverlapConflict
+	ruleRelOverlapSamePolicy
+)
+
+func isDomainRuleType(t string) bool {
+	switch t {
+	case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
+		return true
+	}
+	return false
+}
+
+func domainRulesOverlap(ta, pa, tb, pb string) bool {
+	switch {
+	case ta == "DOMAIN" && tb == "DOMAIN-SUFFIX":
+		return isSubdomainOf(pa, pb)
+	case ta == "DOMAIN-SUFFIX" && tb == "DOMAIN":
+		return isSubdomainOf(pb, pa)
+	case ta == "DOMAIN" && tb == "DOMAIN-KEYWORD":
+		return pb != "" && strings.Contains(pa, pb)
+	case ta == "DOMAIN-KEYWORD" && tb == "DOMAIN":
+		return pa != "" && strings.Contains(pb, pa)
+	case ta == "DOMAIN-SUFFIX" && tb == "DOMAIN-KEYWORD":
+		return pb != "" && strings.Contains(pa, pb)
+	case ta == "DOMAIN-KEYWORD" && tb == "DOMAIN-SUFFIX":
+		return pa != "" && strings.Contains(pb, pa)
+	}
+	return false
+}
+
+func compareRulePair(a, b customRule) ruleRelation {
+	ta := strings.ToUpper(strings.TrimSpace(a.Type))
+	tb := strings.ToUpper(strings.TrimSpace(b.Type))
+	if strings.TrimSpace(a.Payload) == "" || strings.TrimSpace(b.Payload) == "" {
+		return ruleRelNone
+	}
+	pa := normalizeRulePayload(ta, a.Payload)
+	pb := normalizeRulePayload(tb, b.Payload)
+	samePolicy := a.Policy == b.Policy
+	sameAction := samePolicy && a.NoResolve == b.NoResolve
+
+	if ta == tb {
+		switch ta {
+		case "IP-CIDR", "IP-CIDR6":
+			fa, errA := netip.ParsePrefix(strings.TrimSpace(a.Payload))
+			fb, errB := netip.ParsePrefix(strings.TrimSpace(b.Payload))
+			if errA == nil && errB == nil {
+				if fa.Masked() == fb.Masked() {
+					if sameAction {
+						return ruleRelDuplicate
+					}
+					return ruleRelConflict
+				}
+				if prefixesOverlap(fa, fb) {
+					if samePolicy {
+						return ruleRelOverlapSamePolicy
+					}
+					return ruleRelOverlapConflict
+				}
+				return ruleRelNone
+			}
+		case "DOMAIN-SUFFIX":
+			if pa == pb {
+				if sameAction {
+					return ruleRelDuplicate
+				}
+				return ruleRelConflict
+			}
+			if isSubdomainOf(pa, pb) || isSubdomainOf(pb, pa) {
+				if samePolicy {
+					return ruleRelOverlapSamePolicy
+				}
+				return ruleRelOverlapConflict
+			}
+			return ruleRelNone
+		case "DOMAIN-KEYWORD":
+			if pa == pb {
+				if sameAction {
+					return ruleRelDuplicate
+				}
+				return ruleRelConflict
+			}
+			if pa != "" && pb != "" && (strings.Contains(pa, pb) || strings.Contains(pb, pa)) {
+				if samePolicy {
+					return ruleRelOverlapSamePolicy
+				}
+				return ruleRelOverlapConflict
+			}
+			return ruleRelNone
+		}
+		if pa == pb {
+			if sameAction {
+				return ruleRelDuplicate
+			}
+			return ruleRelConflict
+		}
+		return ruleRelNone
+	}
+
+	if isDomainRuleType(ta) && isDomainRuleType(tb) {
+		if !domainRulesOverlap(ta, pa, tb, pb) {
+			return ruleRelNone
+		}
+		if samePolicy {
+			return ruleRelOverlapSamePolicy
+		}
+		return ruleRelOverlapConflict
+	}
+	if (ta == "IP-CIDR" || ta == "IP-CIDR6") && (tb == "IP-CIDR" || tb == "IP-CIDR6") {
+		fa, errA := netip.ParsePrefix(strings.TrimSpace(a.Payload))
+		fb, errB := netip.ParsePrefix(strings.TrimSpace(b.Payload))
+		if errA == nil && errB == nil && prefixesOverlap(fa, fb) {
+			if samePolicy {
+				return ruleRelOverlapSamePolicy
+			}
+			return ruleRelOverlapConflict
+		}
+	}
+	return ruleRelNone
+}
+
+func ruleIssueText(r customRule) string {
+	s := strings.ToUpper(strings.TrimSpace(r.Type)) + "," + strings.TrimSpace(r.Payload)
+	if r.NoResolve {
+		s += ",no-resolve"
+	}
+	return s
+}
+
+func existingRuleText(r customRule) string {
+	s := r.Type + "," + r.Payload + "," + r.Policy
+	if r.NoResolve {
+		s += ",no-resolve"
+	}
+	return s
+}
+
+func checkCustomRuleConflicts(rules []customRule, existing []customRule) []ruleIssue {
+	issues := []ruleIssue{}
+	for i := 0; i < len(rules); i++ {
+		for j := 0; j < i; j++ {
+			rel := compareRulePair(rules[i], rules[j])
+			text := ruleIssueText(rules[i])
+			switch rel {
+			case ruleRelDuplicate:
+				issues = append(issues, ruleIssue{i + 1, "error", fmt.Sprintf("duplicate of line %d", j+1), text})
+			case ruleRelConflict:
+				issues = append(issues, ruleIssue{i + 1, "error", fmt.Sprintf("conflicts with line %d: same match, different policy or no-resolve", j+1), text})
+			case ruleRelOverlapConflict:
+				issues = append(issues, ruleIssue{i + 1, "error", fmt.Sprintf("conflicts with line %d: overlapping match, different policy (%s vs %s)", j+1, rules[j].Policy, rules[i].Policy), text})
+			case ruleRelOverlapSamePolicy:
+				issues = append(issues, ruleIssue{i + 1, "warn", fmt.Sprintf("overlaps with line %d (same policy)", j+1), text})
+			}
+		}
+	}
+	for i, r := range rules {
+		text := ruleIssueText(r)
+		for _, ex := range existing {
+			switch compareRulePair(r, ex) {
+			case ruleRelDuplicate:
+				issues = append(issues, ruleIssue{i + 1, "error", fmt.Sprintf("duplicates existing rule at line %d (%s)", ex.Line, existingRuleText(ex)), text})
+			case ruleRelConflict:
+				issues = append(issues, ruleIssue{i + 1, "error", fmt.Sprintf("conflicts with existing rule at line %d: same match, different policy or no-resolve (%s)", ex.Line, existingRuleText(ex)), text})
+			case ruleRelOverlapConflict:
+				issues = append(issues, ruleIssue{i + 1, "error", fmt.Sprintf("conflicts with existing rule at line %d: overlapping match, different policy (%s)", ex.Line, existingRuleText(ex)), text})
+			case ruleRelOverlapSamePolicy:
+				issues = append(issues, ruleIssue{i + 1, "warn", fmt.Sprintf("overlaps with existing rule at line %d (same policy)", ex.Line), text})
+			}
+		}
+	}
+	return issues
 }
 
 func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request) {

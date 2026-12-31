@@ -271,6 +271,14 @@
             <button class="btn btn-sm" :disabled="configBusy" @click="reloadConfigFile">
               {{ t('cfgReloadFile') }}
             </button>
+            <button
+              class="btn btn-sm btn-ghost"
+              :class="showProfileImport ? 'btn-active' : ''"
+              :disabled="configBusy"
+              @click="showProfileImport = !showProfileImport"
+            >
+              {{ t('cfgProfileImport') }}
+            </button>
             <template v-if="configMode === 'yaml'">
               <button class="btn btn-sm" :disabled="configBusy" @click="doValidate">
                 {{ t('cfgValidate') }}
@@ -292,6 +300,48 @@
               @click="configMode === 'form' ? saveConfigFields(true) : doSaveConfig(true)"
             >
               {{ t('cfgSaveRestart') }}
+            </button>
+          </div>
+
+          <div
+            v-if="showProfileImport"
+            class="flex flex-col gap-2 rounded border border-warning/40 p-2"
+          >
+            <div class="text-xs font-medium">{{ t('cfgProfileTitle') }}</div>
+            <div class="text-xs opacity-60">{{ t('cfgProfileImportHint') }}</div>
+            <div class="flex flex-wrap gap-2">
+              <input
+                v-model="profileUrl"
+                class="input input-sm min-w-0 flex-1"
+                :placeholder="t('cfgProfilePlaceholder')"
+                spellcheck="false"
+              />
+              <button
+                class="btn btn-sm btn-primary"
+                :disabled="configBusy || !profileUrl"
+                @click="doFetchProfile"
+              >
+                {{ t('cfgFetchValidate') }}
+              </button>
+            </div>
+            <div v-if="profileNote" class="text-xs whitespace-pre-wrap">{{ profileNote }}</div>
+            <div v-if="profileOutput" class="text-xs whitespace-pre-wrap text-error">
+              {{ profileOutput }}
+            </div>
+            <textarea
+              v-if="profileContent"
+              v-model="profileContent"
+              class="textarea w-full font-mono text-xs leading-relaxed"
+              rows="12"
+              spellcheck="false"
+            ></textarea>
+            <button
+              v-if="profileContent"
+              class="btn btn-sm btn-warning self-start"
+              :disabled="configBusy"
+              @click="applyProfile"
+            >
+              {{ t('cfgOverwrite') }}
             </button>
           </div>
 
@@ -348,6 +398,86 @@
                   spellcheck="false"
                   :placeholder="f.kind === 'map' ? t('cfgFormMapPlaceholder') : t('cfgFormListPlaceholder')"
                 ></textarea>
+              </div>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-base-300/40 pt-2">
+              <span class="text-xs font-medium opacity-70">{{ t('cfgProvidersTitle') }}</span>
+              <span class="text-[10px] opacity-50">{{ providerRows.length }} {{ t('cfgRulesUnit') }}</span>
+              <span class="text-[10px] opacity-50">{{ t('cfgProvidersHint') }}</span>
+              <button
+                class="btn btn-xs ml-auto"
+                :disabled="configBusy"
+                @click="addProviderRow"
+              >
+                {{ t('cfgProviderAdd') }}
+              </button>
+            </div>
+            <div v-if="!providerRows.length" class="text-xs opacity-50">
+              {{ t('cfgProvidersEmpty') }}
+            </div>
+            <div
+              v-for="(p, pi) in providerRows"
+              :key="p.key"
+              class="flex flex-col gap-2 rounded border border-base-300/50 p-2"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="badge badge-sm">{{ t('cfgProviderBadge') }}</span>
+                <input
+                  v-if="p.isNew"
+                  v-model="p.name"
+                  class="input input-xs w-52 font-mono"
+                  :placeholder="t('cfgProviderName')"
+                  spellcheck="false"
+                />
+                <span v-else class="font-mono text-xs font-medium">{{ p.name }}</span>
+                <span v-if="p.isNew" class="text-[10px] text-success">{{ t('cfgProviderNew') }}</span>
+                <button
+                  class="btn btn-xs btn-ghost ml-auto"
+                  :disabled="configBusy"
+                  @click="removeProviderRow(pi)"
+                >
+                  {{ t('cfgDelete') }}
+                </button>
+              </div>
+              <div
+                v-for="f in p.fields"
+                :key="f.path"
+                class="flex flex-wrap items-center gap-2 text-xs"
+              >
+                <span class="w-44 shrink-0 truncate" :title="f.path">{{ providerFieldLabel(f.path) }}</span>
+                <select
+                  v-if="f.path === 'type'"
+                  v-model="f.value"
+                  class="select select-xs w-36"
+                >
+                  <option value="http">http</option>
+                  <option value="file">file</option>
+                </select>
+                <input
+                  v-else-if="f.kind === 'bool'"
+                  type="checkbox"
+                  class="checkbox checkbox-xs"
+                  :checked="f.value === 'true'"
+                  @change="setProviderBool(f, $event)"
+                />
+                <input
+                  v-else-if="f.kind === 'int'"
+                  v-model="f.value"
+                  type="number"
+                  min="0"
+                  class="input input-xs w-28 text-right font-mono"
+                />
+                <input
+                  v-else
+                  v-model="f.value"
+                  class="input input-xs min-w-0 flex-1 font-mono"
+                  spellcheck="false"
+                />
+                <span class="ml-auto text-[10px] opacity-40">{{ f.path }}</span>
+              </div>
+              <div v-if="p.isNew" class="text-[10px] opacity-50">{{ t('cfgProviderNewHint') }}</div>
+              <div v-else-if="!p.fields.length" class="text-[10px] opacity-50">
+                {{ t('cfgProviderInlineHint') }}
               </div>
             </div>
           </template>
@@ -423,44 +553,7 @@
         </div>
       </template>
 
-      <template v-else>
-        <div class="base-container flex flex-col gap-2 p-3">
-          <div class="text-sm font-medium">{{ t('cfgProfileTitle') }}</div>
-          <div class="flex flex-wrap gap-2">
-            <input
-              v-model="profileUrl"
-              class="input input-sm min-w-0 flex-1"
-              :placeholder="t('cfgProfilePlaceholder')"
-            />
-            <button
-              class="btn btn-sm btn-primary"
-              :disabled="configBusy || !profileUrl"
-              @click="doFetchProfile"
-            >
-              {{ t('cfgFetchValidate') }}
-            </button>
-          </div>
-          <div v-if="profileNote" class="text-xs whitespace-pre-wrap">{{ profileNote }}</div>
-          <div v-if="profileOutput" class="text-xs whitespace-pre-wrap text-error">
-            {{ profileOutput }}
-          </div>
-          <textarea
-            v-if="profileContent"
-            v-model="profileContent"
-            class="textarea w-full font-mono text-xs leading-relaxed"
-            rows="18"
-            spellcheck="false"
-          ></textarea>
-          <button
-            v-if="profileContent"
-            class="btn btn-sm btn-primary self-start"
-            :disabled="configBusy"
-            @click="applyProfile"
-          >
-            {{ t('cfgOverwrite') }}
-          </button>
-        </div>
-      </template>
+
     </div>
   </div>
 </template>
@@ -470,6 +563,9 @@ import type {
   AdminBackup,
   AdminConfigField,
   AdminPolicyGroup,
+  AdminProviderChanges,
+  AdminProviderField,
+  AdminProxyProvider,
   AdminRuleIssue,
   AdminRuleSet,
 } from '@/api/admin'
@@ -589,6 +685,18 @@ const profileUrl = ref('')
 const profileContent = ref('')
 const profileNote = ref('')
 const profileOutput = ref('')
+const showProfileImport = ref(false)
+
+type ProviderDraft = {
+  key: string
+  name: string
+  originalName: string
+  isNew: boolean
+  fields: AdminProviderField[]
+}
+const providerRows = ref<ProviderDraft[]>([])
+const providerBase = ref<Record<string, Record<string, string>>>({})
+const providerSeq = { n: 0 }
 
 const ruleTypes = [
   { type: 'DOMAIN-SUFFIX', labelKey: 'cfgTypeDomainSuffix' },
@@ -618,7 +726,6 @@ const tabs = computed(() => [
   { key: 'rules', label: t('cfgTabRules') },
   { key: 'config', label: t('cfgTabConfig') },
   { key: 'backups', label: t('cfgTabBackups') },
-  { key: 'profile', label: t('cfgTabProfile') },
 ])
 
 const policyOptions = computed(() => {
@@ -674,6 +781,109 @@ const testText = computed(() => {
   return lines.join(NL)
 })
 
+const providerFieldKeys: Record<string, string> = {
+  type: 'cfgPfType',
+  url: 'cfgPfUrl',
+  interval: 'cfgPfInterval',
+  proxy: 'cfgPfProxy',
+  path: 'cfgPfPath',
+  filter: 'cfgPfFilter',
+  'exclude-filter': 'cfgPfExcludeFilter',
+  'exclude-type': 'cfgPfExcludeType',
+  'health-check.enable': 'cfgPfHealthEnable',
+  'health-check.url': 'cfgPfHealthUrl',
+  'health-check.interval': 'cfgPfHealthInterval',
+  'health-check.lazy': 'cfgPfHealthLazy',
+  'override.additional-prefix': 'cfgPfOverridePrefix',
+}
+const providerFieldLabel = (path: string) => {
+  const key = providerFieldKeys[path]
+  return key ? t(key) : path
+}
+const toProviderDraft = (p: AdminProxyProvider): ProviderDraft => ({
+  key: 'existing:' + p.name,
+  name: p.name,
+  originalName: p.name,
+  isNew: false,
+  fields: (p.fields || []).map((f) => ({ path: f.path, kind: f.kind, value: f.value })),
+})
+const applyProvidersPayload = (list?: AdminProxyProvider[]) => {
+  const arr = list || []
+  providerRows.value = arr.map(toProviderDraft)
+  const base: Record<string, Record<string, string>> = {}
+  for (const p of arr) {
+    const m: Record<string, string> = {}
+    for (const f of p.fields || []) m[f.path] = f.value
+    base[p.name] = m
+  }
+  providerBase.value = base
+}
+const newProviderFields = (): AdminProviderField[] => [
+  { path: 'type', kind: 'string', value: 'http' },
+  { path: 'url', kind: 'string', value: '' },
+  { path: 'path', kind: 'string', value: '' },
+  { path: 'interval', kind: 'int', value: '86400' },
+  { path: 'proxy', kind: 'string', value: 'DIRECT' },
+  { path: 'filter', kind: 'string', value: '' },
+  { path: 'health-check.enable', kind: 'bool', value: 'true' },
+  { path: 'health-check.url', kind: 'string', value: 'https://www.gstatic.com/generate_204' },
+  { path: 'health-check.interval', kind: 'int', value: '300' },
+  { path: 'override.additional-prefix', kind: 'string', value: '' },
+]
+const addProviderRow = () => {
+  providerSeq.n += 1
+  providerRows.value.unshift({
+    key: 'new:' + providerSeq.n,
+    name: '',
+    originalName: '',
+    isNew: true,
+    fields: newProviderFields(),
+  })
+}
+const removeProviderRow = (i: number) => {
+  const p = providerRows.value[i]
+  if (!p) return
+  if (!p.isNew && !window.confirm(t('cfgProviderDeleteConfirm', { name: p.name }))) return
+  providerRows.value.splice(i, 1)
+}
+const setProviderBool = (f: AdminProviderField, e: Event) => {
+  f.value = (e.target as HTMLInputElement).checked ? 'true' : 'false'
+}
+const buildProviderChanges = (): AdminProviderChanges | undefined => {
+  const updates: AdminProviderChanges['Updates'] = []
+  const adds: AdminProviderChanges['Add'] = []
+  const deletes: string[] = []
+  const present = new Set<string>()
+  for (const p of providerRows.value) {
+    if (p.isNew) {
+      const name = p.name.trim()
+      if (!name) throw new Error(t('cfgProviderNameRequired'))
+      if (providerBase.value[name] || adds.some((a) => a.Name === name)) {
+        throw new Error(t('cfgProviderNameDuplicate', { name }))
+      }
+      const fields: Record<string, string> = {}
+      for (const f of p.fields) {
+        if (f.value === '') continue
+        fields[f.path] = f.value
+      }
+      adds.push({ Name: name, Fields: fields })
+      continue
+    }
+    present.add(p.originalName)
+    const base = providerBase.value[p.originalName] || {}
+    const fields: Record<string, string> = {}
+    for (const f of p.fields) {
+      if (base[f.path] !== f.value) fields[f.path] = f.value
+    }
+    if (Object.keys(fields).length) updates.push({ Name: p.originalName, Fields: fields })
+  }
+  for (const name of Object.keys(providerBase.value)) {
+    if (!present.has(name)) deletes.push(name)
+  }
+  if (!updates.length && !adds.length && !deletes.length) return undefined
+  return { Updates: updates, Add: adds, Delete: deletes }
+}
+
 const loadConfig = async () => {
   try {
     const payload = await getAdminConfig()
@@ -689,6 +899,7 @@ const loadFields = async () => {
   configFields.value = res.fields
   configMixin.value = Boolean(res.mixin)
   for (const f of res.fields) fieldDrafts[f.path] = f.value
+  applyProvidersPayload(res.providers)
 }
 
 const reloadConfigFile = async () => {
@@ -714,10 +925,12 @@ const saveConfigFields = async (full: boolean) => {
   try {
     const values: Record<string, string> = {}
     for (const f of configFields.value) values[f.path] = fieldDrafts[f.path] ?? f.value
-    const res = await saveAdminConfigFields(values, !full)
+    const providerChanges = buildProviderChanges()
+    const res = await saveAdminConfigFields(values, !full, providerChanges)
     configFields.value = res.fields
     configMixin.value = Boolean(res.mixin)
     for (const f of res.fields) fieldDrafts[f.path] = f.value
+    applyProvidersPayload(res.providers)
     const lines: string[] = []
     if (res.changed) {
       lines.push(t('cfgValidateWritten', { backup: res.backup || '' }))
@@ -1059,6 +1272,7 @@ const applyProfile = async () => {
     const status = res.reload ? res.reload.status || 0 : 0
     configOutput.value = t('cfgWritten', { backup: res.backup || '', status })
     await loadConfig()
+    await loadFields()
   } catch (e) {
     configOutput.value = (e as Error).message
   } finally {

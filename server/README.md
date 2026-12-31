@@ -53,6 +53,8 @@ Nikki 会用 UCI 的 mixin 覆盖 `tun.*`、`dns.*`、端口、`log-level`、`mo
 - `GET /api/ping`、`GET /api/state`
 - `GET/PUT /api/config`、`POST /api/config/validate`、`POST /api/reload`
 - `GET/PUT /api/configfields`（表单字段：按行读写 config.yaml 的常用键，只写改动项，保留其余内容与注释）。字段类型有 bool / int / string / select / list / map，其中 map（如 `dns.nameserver-policy`）用每行一条 `匹配 = 服务器1, 服务器2` 的文本表示
+  - GET 还会返回 `providers`：`config.yaml` 中 `proxy-providers` 的每个订阅及其全部标量字段（`name`、`fields: [{path, kind, value}]`，嵌套键用点路径如 `health-check.interval`、`override.additional-prefix`），按当前文件实际结构动态解析，不依赖固定模板或缩进。
+  - PUT 额外支持 `Providers: {Updates: [{Name, Fields}], Add: [{Name, Fields}], Delete: [Name...]}`：与 `Values` 一起在同一次校验、备份、写入、热加载中提交；已有订阅只改写变动的字段（保留行内注释与其余内容），新增订阅以标准块追加到 `proxy-providers:` 末尾，删除仍被 `proxy-groups` 的 `use` 引用的订阅会被拒绝（400）。`kind` 为 `bool/int/string/raw`，非法 URL、间隔、类型或名称会返回 400 且不写配置。
 - `GET/PUT /api/rulesets`：列出 / 新增 / 修改 / 删除 `rule-providers` 规则集（name、behavior、format、url、interval、path）以及它在 `rules:` 里的 `RULE-SET` 行（策略组）；新增的规则行插在自定义规则块之后。`Items` 数组可一次保存多条（只写一次配置）；`Order`（规则集名数组）重排 `rules:` 里各 `RULE-SET` 行的顺序（匹配优先级）；GET 返回的每项带 `order`（规则集序号，0 表示没有 RULE-SET 行）与 `index`（在 rules 里的行号）；`policy` 留空表示该规则集没有 RULE-SET 行（如被 `dns.fake-ip-filter` 引用的 fakeip-filter），此时不会新建规则行
 - `GET/PUT /api/customrules`
 - `GET /api/backups`、`POST /api/backups/restore`、`POST /api/backups/delete`（支持 `Paths` 批量）

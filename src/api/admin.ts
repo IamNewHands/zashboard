@@ -24,6 +24,24 @@ export interface AdminConfigField {
   value: string
 }
 
+export interface AdminProviderField {
+  path: string
+  kind: 'bool' | 'int' | 'string' | 'raw'
+  value: string
+}
+
+export interface AdminProxyProvider {
+  name: string
+  line?: number
+  fields: AdminProviderField[]
+}
+
+export interface AdminProviderChanges {
+  Updates: { Name: string; Fields: Record<string, string> }[]
+  Add: { Name: string; Fields: Record<string, string> }[]
+  Delete: string[]
+}
+
 export interface AdminRuleSet {
   name: string
   behavior: string
@@ -169,18 +187,25 @@ export const saveAdminConfig = (content: string, reload: boolean, full: boolean)
 export const reloadAdmin = (full: boolean) => adminSend<AdminReloadResult>('/api/reload', 'POST', { Full: full })
 
 export const getAdminConfigFields = () =>
-  adminGet<{ fields: AdminConfigField[]; mixin?: boolean }>('/api/configfields')
+  adminGet<{ fields: AdminConfigField[]; providers?: AdminProxyProvider[]; mixin?: boolean }>(
+    '/api/configfields',
+  )
 
-export const saveAdminConfigFields = (values: Record<string, string>, reload: boolean) =>
+export const saveAdminConfigFields = (
+  values: Record<string, string>,
+  reload: boolean,
+  providers?: AdminProviderChanges,
+) =>
   adminSend<{
     ok: boolean
     changed: boolean
     backup?: string
     validate?: string
     fields: AdminConfigField[]
+    providers?: AdminProxyProvider[]
     mixin?: boolean
     reload?: AdminReloadResult
-  }>('/api/configfields', 'PUT', { Values: values, Reload: reload })
+  }>('/api/configfields', 'PUT', { Values: values, Reload: reload, Providers: providers })
 
 export const getAdminRuleSets = () =>
   adminGet<{ items: AdminRuleSet[]; groups: AdminPolicyGroup[] }>('/api/rulesets')

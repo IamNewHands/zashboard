@@ -510,13 +510,14 @@ func nikkiMixinActive() bool {
 }
 
 func (s *Server) handleConfigFieldsGet(w http.ResponseWriter, r *http.Request) {
-	s.writeJSON(w, 200, map[string]any{"fields": s.configFieldList(), "mixin": nikkiMixinActive()})
+	s.writeJSON(w, 200, map[string]any{"fields": s.configFieldList(), "providers": s.providerList(), "mixin": nikkiMixinActive()})
 }
 
 func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Values map[string]string
-		Reload bool
+		Values    map[string]string
+		Reload    bool
+		Providers *providerChanges
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		s.fail(w, 400, "bad body: "+err.Error())
@@ -552,8 +553,20 @@ func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
 		lines = setYAMLField(lines, strings.Split(f.Path, "."), f.Kind, v)
 		changed = true
 	}
+	if req.Providers != nil {
+		pLines, pChanged, perr := applyProviderChanges(lines, *req.Providers)
+		if perr != nil {
+			s.fail(w, 400, perr.Error())
+			return
+		}
+		if pChanged {
+			lines = pLines
+			changed = true
+		}
+	}
+	providers := parseProxyProviders(lines)
 	if !changed {
-		s.writeJSON(w, 200, map[string]any{"ok": true, "changed": false, "fields": s.configFieldList(), "mixin": nikkiMixinActive()})
+		s.writeJSON(w, 200, map[string]any{"ok": true, "changed": false, "fields": s.configFieldList(), "providers": providers, "mixin": nikkiMixinActive()})
 		return
 	}
 	next := strings.Join(lines, "\n")
@@ -566,7 +579,7 @@ func (s *Server) handleConfigFieldsPut(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, 500, "write config failed: "+cerr.Error())
 		return
 	}
-	resp := map[string]any{"ok": true, "changed": true, "backup": backup, "validate": vout, "fields": s.configFieldList(), "mixin": nikkiMixinActive()}
+	resp := map[string]any{"ok": true, "changed": true, "backup": backup, "validate": vout, "fields": s.configFieldList(), "providers": providers, "mixin": nikkiMixinActive()}
 	if req.Reload {
 		code, body := s.hotReload()
 		resp["reload"] = map[string]any{"mode": "hot", "status": code, "output": body}

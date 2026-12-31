@@ -35,6 +35,14 @@ var configFieldSchema = []configField{
 	{Path: "find-process-mode", Group: "基础", Kind: "select", Label: "进程查找模式", Options: []string{"off", "strict", "always"}},
 	{Path: "keep-alive-idle", Group: "基础", Kind: "int", Label: "Keep-Alive 空闲（秒）"},
 	{Path: "keep-alive-interval", Group: "基础", Kind: "int", Label: "Keep-Alive 间隔（秒）"},
+	{Path: "disable-keep-alive", Group: "基础", Kind: "bool", Label: "禁用 Keep-Alive"},
+	{Path: "global-client-fingerprint", Group: "基础", Kind: "select", Label: "TLS 客户端指纹", Options: []string{"", "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random"}},
+	{Path: "interface-name", Group: "基础", Kind: "string", Label: "出口网卡"},
+	{Path: "routing-mark", Group: "基础", Kind: "int", Label: "路由标记"},
+	{Path: "geodata-loader", Group: "基础", Kind: "select", Label: "Geodata 加载器", Options: []string{"standard", "memconservative"}},
+	{Path: "geo-auto-update", Group: "基础", Kind: "bool", Label: "自动更新 Geodata"},
+	{Path: "geo-update-interval", Group: "基础", Kind: "int", Label: "Geodata 更新间隔（小时）"},
+	{Path: "hosts", Group: "基础", Kind: "kv", Label: "Hosts 映射（域名 = IP）"},
 	{Path: "external-controller", Group: "基础", Kind: "string", Label: "控制端口"},
 	{Path: "external-ui", Group: "基础", Kind: "string", Label: "面板目录"},
 	{Path: "external-ui-name", Group: "基础", Kind: "string", Label: "面板名称"},
@@ -50,6 +58,8 @@ var configFieldSchema = []configField{
 	{Path: "tun.dns-hijack", Group: "TUN", Kind: "list", Label: "DNS 劫持"},
 	{Path: "tun.mtu", Group: "TUN", Kind: "int", Label: "MTU"},
 	{Path: "tun.route-address", Group: "TUN", Kind: "list", Label: "路由地址"},
+	{Path: "tun.route-exclude-address", Group: "TUN", Kind: "list", Label: "路由排除网段"},
+	{Path: "tun.gso", Group: "TUN", Kind: "bool", Label: "启用 GSO"},
 	{Path: "dns.enable", Group: "DNS", Kind: "bool", Label: "DNS 开关"},
 	{Path: "dns.listen", Group: "DNS", Kind: "string", Label: "DNS 监听"},
 	{Path: "dns.enhanced-mode", Group: "DNS", Kind: "select", Label: "增强模式", Options: []string{"fake-ip", "redir-host"}},
@@ -59,6 +69,12 @@ var configFieldSchema = []configField{
 	{Path: "dns.nameserver", Group: "DNS", Kind: "list", Label: "DNS 服务器"},
 	{Path: "dns.nameserver-policy", Group: "DNS", Kind: "map", Label: "DNS 分流（匹配 = DNS 服务器）"},
 	{Path: "dns.proxy-server-nameserver", Group: "DNS", Kind: "list", Label: "代理节点解析用 DNS"},
+	{Path: "dns.direct-nameserver", Group: "DNS", Kind: "list", Label: "直连域名解析用 DNS"},
+	{Path: "dns.fallback", Group: "DNS", Kind: "list", Label: "Fallback DNS"},
+	{Path: "dns.respect-rules", Group: "DNS", Kind: "bool", Label: "DNS 遵循规则分流"},
+	{Path: "dns.use-hosts", Group: "DNS", Kind: "bool", Label: "DNS 使用 Hosts"},
+	{Path: "dns.cache-algorithm", Group: "DNS", Kind: "select", Label: "DNS 缓存算法", Options: []string{"lru", "arc"}},
+	{Path: "dns.fake-ip-ttl", Group: "DNS", Kind: "int", Label: "Fake-IP TTL"},
 	{Path: "dns.ipv6", Group: "DNS", Kind: "bool", Label: "DNS IPv6"},
 	{Path: "ntp.enable", Group: "NTP", Kind: "bool", Label: "NTP 开关"},
 	{Path: "ntp.interval", Group: "NTP", Kind: "int", Label: "同步间隔（分钟）"},
@@ -69,6 +85,9 @@ var configFieldSchema = []configField{
 	{Path: "profile.store-selected", Group: "Profile", Kind: "bool", Label: "保存节点选择"},
 	{Path: "sniffer.enable", Group: "Sniffer", Kind: "bool", Label: "嗅探开关"},
 	{Path: "sniffer.skip-domain", Group: "Sniffer", Kind: "list", Label: "跳过嗅探的域名"},
+	{Path: "sniffer.force-dns-mapping", Group: "Sniffer", Kind: "bool", Label: "强制 DNS 映射"},
+	{Path: "sniffer.parse-pure-ip", Group: "Sniffer", Kind: "bool", Label: "解析纯 IP 请求"},
+	{Path: "sniffer.override-destination", Group: "Sniffer", Kind: "bool", Label: "覆盖目标地址"},
 	{Path: "experimental.quic-go-disable-gso", Group: "Experimental", Kind: "bool", Label: "禁用 QUIC GSO"},
 }
 
@@ -202,6 +221,51 @@ func getYAMLField(lines []string, path []string, kind string) (string, bool) {
 			return strings.Join(items, "\n"), true
 		}
 		return yamlUnquote(rest), true
+	}
+	if kind == "kv" {
+		base := indentOf(raw)
+		childInd := -1
+		for j := idx + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if indentOf(lines[j]) <= base {
+				break
+			}
+			if childInd < 0 || indentOf(lines[j]) < childInd {
+				childInd = indentOf(lines[j])
+			}
+		}
+		if childInd < 0 {
+			return "", true
+		}
+		entries := []string{}
+		for j := idx + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			ind := indentOf(lines[j])
+			if ind <= base {
+				break
+			}
+			if ind != childInd || strings.HasPrefix(t, "- ") {
+				continue
+			}
+			line := lines[j][ind:]
+			colon := keyValueColon(line)
+			if colon < 0 {
+				continue
+			}
+			key := yamlUnquote(strings.TrimSpace(line[:colon]))
+			if key == "" {
+				continue
+			}
+			valRaw, _ := splitYAMLValueComment(line[colon+1:])
+			entries = append(entries, key+" = "+yamlUnquote(valRaw))
+		}
+		return strings.Join(entries, "\n"), true
 	}
 	if kind == "map" {
 		base := indentOf(raw)
@@ -366,12 +430,31 @@ func setYAMLField(lines []string, path []string, kind, value string) []string {
 				block = append(block, listPad+"- "+yamlScalar(v))
 			}
 		}
+	} else if kind == "kv" {
+		entries := [][2]string{}
+		for _, raw := range strings.Split(value, "\n") {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if k, v, ok := splitKVEntry(raw); ok {
+				entries = append(entries, [2]string{k, v})
+			}
+		}
+		if len(entries) == 0 {
+			block = []string{pad + key + ": {}"}
+		} else {
+			block = append(block, pad+key+":")
+			childPad := strings.Repeat(" ", keyIndent+4)
+			for _, e := range entries {
+				block = append(block, childPad+yamlQuoteKey(e[0])+": "+yamlScalar(e[1]))
+			}
+		}
 	} else {
 		block = []string{pad + key + ": " + yamlScalar(value)}
 	}
 	if idx >= 0 {
 		end := idx + 1
-		if kind == "list" || kind == "map" {
+		if kind == "list" || kind == "map" || kind == "kv" {
 			for end < len(lines) {
 				t := strings.TrimSpace(lines[end])
 				if t == "" {
@@ -424,6 +507,23 @@ func setYAMLField(lines []string, path []string, kind, value string) []string {
 	return out
 }
 
+func splitKVEntry(line string) (string, string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", "", false
+	}
+	i := strings.Index(line, "=")
+	if i <= 0 {
+		return "", "", false
+	}
+	k := strings.TrimSpace(line[:i])
+	v := strings.TrimSpace(line[i+1:])
+	if k == "" || v == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
+		return "", "", false
+	}
+	return k, v, true
+}
+
 func normalizeConfigFieldValue(f configField, v string) (string, error) {
 	v = strings.TrimSpace(v)
 	switch f.Kind {
@@ -457,6 +557,19 @@ func normalizeConfigFieldValue(f configField, v string) (string, error) {
 			}
 		}
 		return strings.Join(items, "\n"), nil
+	case "kv":
+		entries := []string{}
+		for _, line := range strings.Split(v, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			k, val, ok := splitKVEntry(line)
+			if !ok {
+				return "", fmt.Errorf("%s: expected 'host = ip or hostname', got %q", f.Path, strings.TrimSpace(line))
+			}
+			entries = append(entries, k+" = "+val)
+		}
+		return strings.Join(entries, "\n"), nil
 	case "map":
 		entries := []string{}
 		for _, line := range strings.Split(v, "\n") {

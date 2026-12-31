@@ -150,3 +150,76 @@ func TestYAMLUnquoteAndScalar(t *testing.T) {
 		t.Fatalf("scalar space hash should quote: %q", got)
 	}
 }
+
+func TestKVHostsField(t *testing.T) {
+	cfg := strings.Join([]string{
+		"mode: rule",
+		"hosts:",
+		"    'example.com': 1.2.3.4  # keep comment",
+		"    '*.example.org': 5.6.7.8",
+		"dns:",
+		"    enable: true",
+		"",
+	}, "\n")
+	lines := configLines(cfg)
+	got, ok := getYAMLField(lines, []string{"hosts"}, "kv")
+	if !ok || got != "example.com = 1.2.3.4\n*.example.org = 5.6.7.8" {
+		t.Fatalf("get kv: %q ok=%v", got, ok)
+	}
+	lines2 := setYAMLField(lines, []string{"hosts"}, "kv", "example.com = 1.2.3.4\nnew.example.net = 9.9.9.9")
+	out := strings.Join(lines2, "\n")
+	if !strings.Contains(out, "'example.com': 1.2.3.4\n    'new.example.net': 9.9.9.9\ndns:\n") {
+		t.Fatalf("set kv output unexpected:\n%s", out)
+	}
+	if strings.Contains(out, "*.example.org") {
+		t.Fatalf("old kv entry left behind:\n%s", out)
+	}
+	got2, ok2 := getYAMLField(lines2, []string{"hosts"}, "kv")
+	if !ok2 || got2 != "example.com = 1.2.3.4\nnew.example.net = 9.9.9.9" {
+		t.Fatalf("round trip kv: %q ok=%v", got2, ok2)
+	}
+	// empty value rewrites to a valid empty mapping
+	lines3 := setYAMLField(lines2, []string{"hosts"}, "kv", "")
+	if !strings.Contains(strings.Join(lines3, "\n"), "hosts: {}\n") {
+		t.Fatalf("empty kv should become {}:\n%s", strings.Join(lines3, "\n"))
+	}
+	// inserting into a config without hosts appends at the end
+	lines4 := setYAMLField(configLines("mode: rule\n"), []string{"hosts"}, "kv", "a.test = 10.0.0.1")
+	if !strings.Contains(strings.Join(lines4, "\n"), "hosts:\n    'a.test': 10.0.0.1\n") {
+		t.Fatalf("hosts not inserted:\n%s", strings.Join(lines4, "\n"))
+	}
+	if v, err := normalizeConfigFieldValue(configField{Path: "hosts", Kind: "kv"}, "example.com = 1.2.3.4\n\n  a.test=10.0.0.1 "); err != nil || v != "example.com = 1.2.3.4\na.test = 10.0.0.1" {
+		t.Fatalf("normalize kv: %q %v", v, err)
+	}
+	for _, bad := range []string{"no-separator", " = 1.2.3.4", "example.com = "} {
+		if _, err := normalizeConfigFieldValue(configField{Path: "hosts", Kind: "kv"}, bad); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
+	}
+}
+
+func TestExpandedSchemaFieldsRoundTrip(t *testing.T) {
+	lines := configLines("tun:\n  enable: true\ndns:\n  enable: true\n")
+	lines = setYAMLField(lines, strings.Split("tun.route-exclude-address", "."), "list", "100.64.0.0/10\nfd7a::/48")
+	lines = setYAMLField(lines, strings.Split("dns.respect-rules", "."), "bool", "true")
+	lines = setYAMLField(lines, strings.Split("dns.fake-ip-ttl", "."), "int", "60")
+	lines = setYAMLField(lines, strings.Split("sniffer.override-destination", "."), "bool", "true")
+	lines = setYAMLField(lines, strings.Split("geodata-loader", "."), "select", "memconservative")
+	out := strings.Join(lines, "\n")
+	checks := []struct{ path, kind, want string }{
+		{"tun.route-exclude-address", "list", "100.64.0.0/10\nfd7a::/48"},
+		{"dns.respect-rules", "bool", "true"},
+		{"dns.fake-ip-ttl", "int", "60"},
+		{"sniffer.override-destination", "bool", "true"},
+		{"geodata-loader", "select", "memconservative"},
+	}
+	for _, c := range checks {
+		got, ok := getYAMLField(configLines(out), strings.Split(c.path, "."), c.kind)
+		if !ok || got != c.want {
+			t.Fatalf("%s: got %q ok=%v want %q\n%s", c.path, got, ok, c.want, out)
+		}
+	}
+	if !strings.Contains(out, "sniffer:\n    override-destination: true") {
+		t.Fatalf("missing sniffer section:\n%s", out)
+	}
+}
